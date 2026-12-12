@@ -96,7 +96,7 @@ tasks:
   api:lint:
     desc: Lint the OpenAPI spec with vacuum
     cmds:
-      - go run github.com/daveshanley/vacuum@v0.30.1 lint -d -e api/openapi.yaml
+      - go run github.com/daveshanley/vacuum@v0.43.0 lint -d -e api/openapi.yaml
 
   licenses:generate:
     desc: Regenerate THIRD_PARTY_LICENSES.md and web/static/licenses.json from the modules linked into the binary and the bundled fonts
@@ -183,12 +183,12 @@ tasks:
   web:lint:
     desc: Lint web UI TypeScript and JavaScript
     cmds:
-      - npx -p oxlint@1.95.0 oxlint --deny-warnings web/src web/test web/e2e
+      - npx -p oxlint@1.97.0 oxlint --deny-warnings web/src web/test web/e2e
 
   web:a11y:
     desc: Audit HTML markup and accessibility rules
     cmds:
-      - npx -p html-validate@11.23.0 html-validate -c web/.htmlvalidate.json web/static/index.html
+      - npx -p html-validate@11.28.0 html-validate -c web/.htmlvalidate.json web/static/index.html
 
   web:test:
     desc: Run the web UI unit tests (node:test) straight from the TypeScript source

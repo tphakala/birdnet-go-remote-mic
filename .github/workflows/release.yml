@@ -16,7 +16,7 @@ env:
   NODE_VERSION: '26'
   # Pinned to the version the Taskfile is developed against, so the release
   # web build and a local `task check` cannot interpret the same file differently.
-  TASK_VERSION: '3.53.1'
+  TASK_VERSION: '3.55.0'
 
 jobs:
   goreleaser:
