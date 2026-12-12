@@ -112,8 +112,10 @@ func TestWorkflowsFollowGoMod(t *testing.T) {
 		var wf struct {
 			Env  map[string]any `yaml:"env"`
 			Jobs map[string]struct {
+				Env   map[string]any `yaml:"env"`
 				Steps []struct {
 					Uses string         `yaml:"uses"`
+					Env  map[string]any `yaml:"env"`
 					With map[string]any `yaml:"with"`
 				} `yaml:"steps"`
 			} `yaml:"jobs"`
@@ -129,7 +131,12 @@ func TestWorkflowsFollowGoMod(t *testing.T) {
 				setups++
 				got := step.With["go-version"]
 				if got == "${{ env.GO_VERSION }}" {
-					got = wf.Env["GO_VERSION"]
+					// The innermost env that sets it wins.
+					for _, env := range []map[string]any{wf.Env, job.Env, step.Env} {
+						if v, ok := env["GO_VERSION"]; ok {
+							got = v
+						}
+					}
 				}
 				if got != want {
 					t.Errorf("%s, job %s: go-version %#v, want %q from go.mod", filepath.Base(path), name, got, want)
