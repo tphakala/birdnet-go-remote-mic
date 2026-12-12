@@ -26,6 +26,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: '1.27'
+          check-latest: true
 
       - name: Install govulncheck
         # @latest pulls the newest scanner so the analysis tracks the latest
