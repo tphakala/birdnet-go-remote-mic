@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,81 @@ func TestWorkflowMarksLatestAfterTheManifest(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "MAKE_LATEST") {
 		t.Error("release.yml still mentions MAKE_LATEST")
+	}
+}
+
+// TestWorkflowsFollowGoMod pins how the workflows choose Go: every setup-go step
+// names the minor version go.mod is on, never a patch, and sets check-latest,
+// since setup-go otherwise takes the patch cached on the runner image.
+// release.yml runs only on a tag, so without this a Go bump that misses it would
+// pass the pull request and fail the release.
+func TestWorkflowsFollowGoMod(t *testing.T) {
+	t.Parallel()
+	mod, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want string
+	for line := range strings.Lines(string(mod)) {
+		if v, ok := strings.CutPrefix(line, "go "); ok {
+			want = strings.TrimPrefix(version.Lang("go"+strings.TrimSpace(v)), "go")
+		}
+	}
+	if want == "" {
+		t.Fatal("no valid go line in go.mod")
+	}
+	files, err := filepath.Glob("../../.github/workflows/*.y*ml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setups := 0
+	for _, path := range files {
+		raw, err := os.ReadFile(path) //nolint:gosec // a workflow file of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Values stay untyped: YAML reads an unquoted 1.30 as the number 1.3, and
+		// that is what setup-go would get.
+		var wf struct {
+			Env  map[string]any `yaml:"env"`
+			Jobs map[string]struct {
+				Env   map[string]any `yaml:"env"`
+				Steps []struct {
+					Uses string         `yaml:"uses"`
+					Env  map[string]any `yaml:"env"`
+					With map[string]any `yaml:"with"`
+				} `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(raw, &wf); err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		for name, job := range wf.Jobs {
+			for _, step := range job.Steps {
+				if !strings.HasPrefix(step.Uses, "actions/setup-go@") {
+					continue
+				}
+				setups++
+				got := step.With["go-version"]
+				if got == "${{ env.GO_VERSION }}" {
+					// The innermost env that sets it wins.
+					for _, env := range []map[string]any{wf.Env, job.Env, step.Env} {
+						if v, ok := env["GO_VERSION"]; ok {
+							got = v
+						}
+					}
+				}
+				if got != want {
+					t.Errorf("%s, job %s: go-version %#v, want %q from go.mod", filepath.Base(path), name, got, want)
+				}
+				if latest := step.With["check-latest"]; latest != true {
+					t.Errorf("%s, job %s: check-latest %#v, want true", filepath.Base(path), name, latest)
+				}
+			}
+		}
+	}
+	if setups == 0 {
+		t.Error("no setup-go step in any workflow")
 	}
 }
 

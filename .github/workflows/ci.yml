@@ -7,12 +7,14 @@ on:
     branches: [main]
 
 env:
+  # check-latest on the setup-go steps looks up the newest 1.27 patch. Without
+  # it, or when the lookup fails, they use the patch cached on the runner image.
   GO_VERSION: '1.27'
-  GOLANGCI_LINT_VERSION: 'v2.15.0'
+  GOLANGCI_LINT_VERSION: 'v2.16.0'
   NODE_VERSION: '26'
   # Pinned to the version the Taskfile is developed against, so CI and a local
   # `task check` cannot interpret the same file differently.
-  TASK_VERSION: '3.53.1'
+  TASK_VERSION: '3.55.0'
 
 permissions:
   contents: read
@@ -29,6 +31,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       # web/dist is generated (not tracked) and only the web job builds it, so
       # these Go-only jobs build with -tags skipfrontend, selecting the web
       # embed stub. That keeps them Node-free; the web job compiles the real
@@ -61,6 +64,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Run go vet
         env:
           GOARCH: ${{ matrix.goarch }}
@@ -79,6 +83,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: gofmt
         run: |
           files=$(gofmt -l .)
@@ -111,6 +116,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       # Running the real Taskfile rather than re-listing its commands here: a
       # copy would drift from the local gate, and the drift would be invisible
       # until CI passed something `task check` would have caught, or the reverse.

@@ -16,7 +16,7 @@ env:
   NODE_VERSION: '26'
   # Pinned to the version the Taskfile is developed against, so the release
   # web build and a local `task check` cannot interpret the same file differently.
-  TASK_VERSION: '3.53.1'
+  TASK_VERSION: '3.55.0'
 
 jobs:
   goreleaser:
@@ -34,7 +34,10 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # Not go-version-file: go.mod. A dependency update can turn its `go 1.27`
+          # into `go 1.27.0`, and setup-go then installs exactly that patch.
+          go-version: '1.27'
+          check-latest: true
       # The release binary embeds the web UI, so the goreleaser `before` hook runs
       # `task web:build` (tsc) before compiling. That needs Node and Task on PATH.
       - uses: actions/setup-node@v7
@@ -67,7 +70,7 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           ssh-keyscan github.com >> ~/.ssh/known_hosts
       # SHA-pinned: this job holds contents: write, so a moving tag on a third-party
-      # action is a supply-chain risk. Dependabot updates the SHA pin. (# v7.2.3)
+      # action is a supply-chain risk. Dependabot updates the SHA pin.
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: '~> v2'

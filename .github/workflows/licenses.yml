@@ -51,6 +51,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Verify
         run: go run ./tools/licensegen -check
 
@@ -72,6 +73,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Regenerate and commit
         run: |
           go run ./tools/licensegen
