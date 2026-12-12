@@ -7,8 +7,8 @@ on:
     branches: [main]
 
 env:
-  # The newest 1.27 patch: without check-latest on the setup-go steps, this is
-  # whichever patch the runner image has cached.
+  # check-latest on the setup-go steps looks up the newest 1.27 patch. Without
+  # it, or when the lookup fails, they use the patch cached on the runner image.
   GO_VERSION: '1.27'
   GOLANGCI_LINT_VERSION: 'v2.16.0'
   NODE_VERSION: '26'
