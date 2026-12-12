@@ -49,7 +49,7 @@
     },
     {
       "name": "github.com/miekg/dns",
-      "version": "v1.1.73",
+      "version": "v1.1.74",
       "license": "BSD-3-Clause",
       "files": [
         {
@@ -60,7 +60,7 @@
     },
     {
       "name": "github.com/oapi-codegen/runtime",
-      "version": "v1.9.1",
+      "version": "v1.10.0",
       "license": "Apache-2.0",
       "files": [
         {
@@ -159,7 +159,7 @@
     },
     {
       "name": "golang.org/x/net",
-      "version": "v0.63.0",
+      "version": "v0.65.0",
       "license": "BSD-3-Clause",
       "files": [
         {
@@ -174,7 +174,7 @@
     },
     {
       "name": "golang.org/x/sys",
-      "version": "v0.50.0",
+      "version": "v0.51.0",
       "license": "BSD-3-Clause",
       "files": [
         {
@@ -189,7 +189,7 @@
     },
     {
       "name": "golang.org/x/term",
-      "version": "v0.48.0",
+      "version": "v0.49.0",
       "license": "BSD-3-Clause",
       "files": [
         {
