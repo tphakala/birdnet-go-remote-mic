@@ -9,7 +9,8 @@ on:
     # Weekly, Monday 06:00 UTC. Re-scans against the latest vulnerability
     # database so newly disclosed CVEs in dependencies surface even when the
     # code itself has not changed. It scans the standard library of the Go
-    # installed below, not the one a published release was built with.
+    # installed below, which can be newer than the one a published release was
+    # built with.
     - cron: '0 6 * * 1'
 
 permissions:
