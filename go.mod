@@ -15,6 +15,7 @@ require (
 	github.com/tphakala/go-flac v1.5.0
 	github.com/tphakala/go-opus v1.5.0
 	github.com/tphakala/go-wav v1.1.2
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -28,5 +29,4 @@ require (
 	github.com/vishvananda/netns v0.0.5 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 )

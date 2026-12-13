@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/audio"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/filesource"
+	"github.com/tphakala/birdnet-go-remote-mic/internal/schedbatch"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/service"
 )
 
@@ -255,12 +257,17 @@ func startedByInstalledUnit() bool { return startedBySystemd() && os.Getenv(conf
 // checks do not start it.
 var runAppliance = run
 
+// applySchedBatch switches the process threads to SCHED_BATCH. A variable so
+// tests of runServe leave the test binary's scheduling alone.
+var applySchedBatch = schedbatch.Apply
+
 // runServe parses the serve flags and starts the appliance. Run by hand,
 // serve refuses an account other than the config's owner, as the token
 // commands do: it would create a lock, a first config or a certificate the
 // appliance's own account cannot open. A start by systemd is exempt, however
 // the config was named, so a User= in a unit or drop-in never turns a start
-// into a restart loop, and --check only reads.
+// into a restart loop, and --check only reads. A serve that goes ahead
+// without --check first switches its threads to SCHED_BATCH.
 func runServe(args []string, stderr io.Writer) error {
 	ref, ov, check, pprofAddr, err := parseServeFlags(args, stderr)
 	if err != nil {
@@ -271,7 +278,24 @@ func runServe(args []string, stderr io.Writer) error {
 			return err
 		}
 	}
+	if !check {
+		switchToBatch()
+	}
 	return runAppliance(ref.path, ov, check, pprofAddr)
+}
+
+// switchToBatch moves the process threads to SCHED_BATCH before the
+// appliance starts any goroutine, so fewer threads exist to switch and the
+// ones the runtime starts later inherit the policy. It is never fatal: the
+// default policy serves too, only with more wakeup preemptions.
+func switchToBatch() {
+	res, err := applySchedBatch()
+	if err != nil {
+		log.Printf("scheduling: SCHED_BATCH not fully applied: %v", err)
+		return
+	}
+	log.Printf("scheduling: SCHED_BATCH on %d threads (%d already, %d left on another policy)",
+		res.Switched, res.AlreadyBatch, res.OtherPolicy)
 }
 
 // parseServeFlags parses the serve flags into the config (resolved by
