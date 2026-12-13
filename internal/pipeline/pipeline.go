@@ -132,8 +132,8 @@ func framesDur(frames, rate int) time.Duration {
 // The packetizer rounds it down to whole frames.
 func pcmPayloadBytes(rate, ch int) int {
 	frameBytes := 2 * ch
-	// rate/50 is capped before the multiply so it cannot overflow; the result
-	// is capped at maxL16Payload either way.
+	// rate/50 is capped before the multiply so a large rate cannot overflow
+	// it; the result is capped at maxL16Payload either way.
 	return max(min(min(rate/50, maxL16Payload)*frameBytes, maxL16Payload), frameBytes) // 20 ms
 }
 
