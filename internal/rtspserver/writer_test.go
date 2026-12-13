@@ -199,3 +199,39 @@ func TestWriterSendsBatchInOneWrite(t *testing.T) {
 		t.Errorf("got %d writes, want 2 (one for the 3-packet frame, one for the sender report)", got)
 	}
 }
+
+// TestWriterTearsDownOnOutOfContractFrame pins that a frame the writer cannot
+// send as described ends the session with nothing of it written, rather than
+// being skipped or sent corrupted.
+func TestWriterTearsDownOnOutOfContractFrame(t *testing.T) {
+	t.Parallel()
+	serverConn, clientConn := net.Pipe()
+	defer func() { _ = clientConn.Close() }()
+	frames := NewFeed()
+	sub := mustSubscribe(t, frames)
+	defer sub.Close()
+	frames.Push(pipeline.Frame{Payload: make([]byte, pipeline.MaxPacketBytes+1), Captured: time.Now()})
+	track := &Track{Path: testPath, PayloadType: 96, Feed: frames}
+	srv := New(Config{SRInterval: time.Hour}, track)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cs := &connSession{srv: srv, track: track, conn: serverConn, ctx: ctx, cancel: cancel, rtpCh: 0, rtcpCh: 1, writerDone: make(chan struct{})}
+
+	go cs.runWriter(sub)
+	read := make(chan int, 1)
+	go func() {
+		n, _ := clientConn.Read(make([]byte, 64))
+		read <- n
+	}()
+	select {
+	case <-cs.writerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not tear down on an out-of-contract frame")
+	}
+	if ctx.Err() == nil {
+		t.Error("teardown did not cancel the connection context")
+	}
+	if n := <-read; n != 0 {
+		t.Errorf("client read %d bytes, want 0 (nothing of the frame written)", n)
+	}
+}
