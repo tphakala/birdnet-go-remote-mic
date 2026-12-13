@@ -12,9 +12,10 @@ package schedbatch
 
 import "errors"
 
-// ErrUnsettled means threads kept appearing until the pass cap: a thread not
-// yet switched may have started another that the last pass did not see.
-var ErrUnsettled = errors.New("threads still appearing after the last pass")
+// ErrUnsettled means threads kept being switched or exiting until the pass
+// cap: a thread not yet switched may have started another that the last pass
+// did not see.
+var ErrUnsettled = errors.New("threads still changing after the last pass")
 
 // Result counts what Apply did, each thread once.
 type Result struct {

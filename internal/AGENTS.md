@@ -115,9 +115,9 @@ not break.
 - `atomicfile`: atomic durable file replace (config, certs).
 - `schedbatch`: switches the process threads from SCHED_OTHER to SCHED_BATCH
   (`serve` only, before the appliance starts), rescanning `/proc/self/task`
-  until a pass switches nothing. It keeps each thread's nice value (a lower
-  one is refused) and leaves threads on another policy alone. Linux only; a
-  stub elsewhere.
+  until a pass neither switches a thread nor sees one exit. It keeps each
+  thread's nice value (a lower one is refused) and leaves threads on another
+  policy alone. Linux only; a stub elsewhere.
 - `update`: the appliance side of updates. `Manager` is a `monitor.Monitors`
   member (daily check gated on `updates.check`, the available notification,
   one-button apply); `Fetcher` resolves the latest tag once and verifies the

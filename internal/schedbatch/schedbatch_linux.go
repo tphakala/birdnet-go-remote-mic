@@ -49,10 +49,11 @@ func listThreads() ([]int, error) {
 	return tids, nil
 }
 
-// apply scans the thread list until a pass switches nothing, at most passes
-// times. A thread switched by then starts its own threads on SCHED_BATCH,
-// but one not yet switched may start a thread on the old policy mid-scan,
-// which only the next pass sees.
+// apply scans the thread list until a pass neither switches a thread nor
+// sees one exit, at most passes times. A thread switched by then starts its
+// own threads on SCHED_BATCH, but one not yet switched may start a thread on
+// the old policy mid-scan, and may exit right after, which only the next
+// pass sees.
 func apply(s threadSys, passes int) (Result, error) {
 	var res Result
 	var firstErr error
@@ -61,7 +62,7 @@ func apply(s threadSys, passes int) (Result, error) {
 			firstErr = err
 		}
 	}
-	// done holds every thread already counted or failed, so a rescan
+	// done holds every thread already counted, failed or gone, so a rescan
 	// neither counts nor retries it.
 	done := make(map[int]bool)
 	for res.Passes < passes {
@@ -71,13 +72,15 @@ func apply(s threadSys, passes int) (Result, error) {
 			keep(fmt.Errorf("list threads: %w", err))
 			return res, firstErr
 		}
-		before := res.Switched
+		rescan := false
 		for _, tid := range tids {
 			if done[tid] {
 				continue
 			}
 			attr, err := s.get(tid)
 			if errors.Is(err, unix.ESRCH) {
+				done[tid] = true
+				rescan = true
 				continue
 			}
 			if err != nil {
@@ -99,6 +102,8 @@ func apply(s threadSys, passes int) (Result, error) {
 			attr.Policy = unix.SCHED_BATCH
 			err = s.set(tid, attr)
 			if errors.Is(err, unix.ESRCH) {
+				done[tid] = true
+				rescan = true
 				continue
 			}
 			done[tid] = true
@@ -107,8 +112,9 @@ func apply(s threadSys, passes int) (Result, error) {
 				continue
 			}
 			res.Switched++
+			rescan = true
 		}
-		if res.Switched == before {
+		if !rescan {
 			return res, firstErr
 		}
 	}
