@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -108,10 +109,36 @@ func TestFanoutDepth(t *testing.T) {
 		{"500 ms ring of 20 ms periods plus 160 ms slack", Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 48000, 33},
 		{"short grant of 40 ms periods", Geometry{PeriodFrames: 1920, Periods: 13}, 48000, 17},
 		{"misreported huge ring is capped at 2 s", Geometry{PeriodFrames: 960, Periods: 1000}, 48000, 100},
+		{"a ring shorter than the minimum keeps the minimum", Geometry{PeriodFrames: 1920, Periods: 2}, 48000, fanoutBuffer},
+		{"a ring that is not whole periods rounds up", Geometry{PeriodFrames: 1024, Periods: 24}, 48000, 32},
+		{"a buffer longer than period x count wins", Geometry{PeriodFrames: 960, Periods: 4, BufferFrames: 24000}, 48000, 33},
+		{"a tiny period is capped in periods", Geometry{PeriodFrames: 1, Periods: 384000}, 384000, 1024},
+		{"extreme values neither wrap nor drop below the minimum", Geometry{PeriodFrames: 1, Periods: 1, BufferFrames: math.MaxInt}, math.MaxInt, 1024},
 	}
 	for _, tc := range cases {
 		if got := FanoutDepth(tc.g, tc.rate); got != tc.want {
 			t.Errorf("%s: FanoutDepth(%+v, %d) = %d, want %d", tc.name, tc.g, tc.rate, got, tc.want)
+		}
+	}
+}
+
+// TestNewFanoutDepthBelowOneUsesDefault pins NewFanout's fallback: a depth
+// below one would make an unbuffered queue that drops every period, or panic.
+func TestNewFanoutDepthBelowOneUsesDefault(t *testing.T) {
+	t.Parallel()
+	for _, depth := range []int{0, -1} {
+		const extra = 3
+		periods := make([][]byte, fanoutBuffer+extra)
+		for i := range periods {
+			periods[i] = []byte{byte(i), 0}
+		}
+		var dropped atomic.Uint64
+		f, _ := NewFanout(NewFakeSource(48000, 1, periods), "dev", depth, always(&dropped))
+		if err := f.Run(); err != nil {
+			t.Fatalf("depth %d: Run: %v", depth, err)
+		}
+		if got := dropped.Load(); got != extra {
+			t.Errorf("depth %d: dropped = %d, want %d (queue holds fanoutBuffer)", depth, got, extra)
 		}
 	}
 }

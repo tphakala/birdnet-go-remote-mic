@@ -4,6 +4,7 @@ package audio
 
 import (
 	"io"
+	"math"
 	"time"
 )
 
@@ -102,9 +103,19 @@ type Geometry struct {
 
 // RingFrames returns the frames a granted geometry's ring holds: BufferFrames,
 // or PeriodFrames times Periods for a source that reports only those (a fake).
-// It is int64 so a misreported geometry cannot overflow on 32-bit arm.
+// A non-positive field counts as zero, and the product saturates at
+// math.MaxInt64 rather than wrap, so a misreported geometry cannot give a
+// negative or a small ring.
 func (g Geometry) RingFrames() int64 {
-	return max(int64(g.BufferFrames), int64(g.PeriodFrames)*int64(g.Periods))
+	ring := max(int64(g.BufferFrames), 0)
+	if g.PeriodFrames > 0 && g.Periods > 0 {
+		pf, n := int64(g.PeriodFrames), int64(g.Periods)
+		if pf > math.MaxInt64/n {
+			return math.MaxInt64
+		}
+		ring = max(ring, pf*n)
+	}
+	return ring
 }
 
 // geometryReporter is implemented by a Source that knows the capture period

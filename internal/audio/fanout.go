@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,24 +23,33 @@ const (
 	// fanoutMaxSpan bounds the queue time, so a driver that misreports a huge
 	// ring cannot make every consumer queue unbounded.
 	fanoutMaxSpan = 2 * time.Second
+	// fanoutMaxDepth bounds the queue in periods, since a channel allocates
+	// every slot up front: a driver that reports a tiny period would otherwise
+	// get millions of slots within fanoutMaxSpan.
+	fanoutMaxDepth = 1024
 )
 
 // FanoutDepth returns the per-consumer period queue depth for a capture that
 // granted g at rate: room for the whole capture ring plus fanoutSlack, capped
-// at fanoutMaxSpan, and never below fanoutBuffer. A capture that resumes after
-// a stall shorter than its ring delivers the backlog back to back, and a queue
-// this deep takes it without dropping a period. A geometry the source could
-// not report gives fanoutBuffer.
+// at fanoutMaxSpan and fanoutMaxDepth, and never below fanoutBuffer. A capture
+// that resumes after a stall shorter than its ring delivers the backlog back to
+// back, and within those caps a queue this deep takes it without dropping a
+// period. A geometry the source could not report gives fanoutBuffer.
 func FanoutDepth(g Geometry, rate int) int {
 	if g.PeriodFrames <= 0 || g.Periods <= 0 || rate <= 0 {
 		return fanoutBuffer
 	}
-	// int64 throughout: a misreported geometry on 32-bit arm must not overflow.
-	frames := func(d time.Duration) int64 { return int64(rate) * int64(d) / int64(time.Second) }
-	pf := int64(g.PeriodFrames)
-	span := min(g.RingFrames()+frames(fanoutSlack), frames(fanoutMaxSpan))
-	depth := (span + pf - 1) / pf
-	return int(max(depth, fanoutBuffer))
+	// int64 throughout, with the rate bounded so the frame counts below cannot
+	// overflow: a misreported geometry must not wrap, on 32-bit arm or not.
+	r := min(int64(rate), math.MaxInt32)
+	frames := func(d time.Duration) int64 { return r * int64(d) / int64(time.Second) }
+	pf, maxSpan := int64(g.PeriodFrames), frames(fanoutMaxSpan)
+	span := min(min(g.RingFrames(), maxSpan)+frames(fanoutSlack), maxSpan)
+	depth := span / pf
+	if span%pf != 0 {
+		depth++
+	}
+	return int(min(max(depth, fanoutBuffer), fanoutMaxDepth))
 }
 
 // Fanout reads periods from one upstream Source on a single goroutine and
