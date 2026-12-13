@@ -11,10 +11,6 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/pipeline"
 )
 
-// maxWriterPayload bounds a single RTP packet's payload; a batch frame holds
-// up to pipeline.MaxBatchPackets of them.
-const maxWriterPayload = 15360
-
 // rtpSender is one connection's RTP send state: its SSRC, sequence and
 // timestamp origin, and the counts its sender reports carry.
 type rtpSender struct {
@@ -35,17 +31,17 @@ type rtpSender struct {
 // and returns the extended slice and the RTP timestamp of the frame's first
 // packet. dst grows at most once, before the first packet, so a caller that
 // keeps the returned slice reuses its capacity. A frame outside the contract
-// (a bad PacketBytes or PacketTicks, a packet above maxWriterPayload, more
+// (a bad PacketBytes or PacketTicks, a packet above pipeline.MaxPacketBytes, more
 // than pipeline.MaxBatchPackets packets) reports !ok with dst and the send
 // state untouched.
 func (s *rtpSender) appendFrame(dst []byte, f *pipeline.Frame) (out []byte, firstTS uint32, ok bool) {
 	pb := int(f.PacketBytes)
-	if pb > maxWriterPayload || (pb > 0 && f.PacketTicks == 0) {
+	if pb > pipeline.MaxPacketBytes || (pb > 0 && f.PacketTicks == 0) {
 		return dst, 0, false
 	}
 	n := 1
 	if pb == 0 || len(f.Payload) <= pb {
-		if len(f.Payload) > maxWriterPayload {
+		if len(f.Payload) > pipeline.MaxPacketBytes {
 			return dst, 0, false
 		}
 		pb = len(f.Payload)
@@ -106,7 +102,7 @@ func (cs *connSession) runWriter(sub Subscription) {
 	defer cs.close()
 
 	snd := rtpSender{pt: uint8(cs.track.PayloadType), ssrc: randU32(), ch: byte(cs.rtpCh), seq: cs.startSeq, startTS: cs.startTS}
-	buf := make([]byte, 0, 4+rtp.HeaderSize+maxWriterPayload)
+	buf := make([]byte, 0, 4+rtp.HeaderSize+pipeline.MaxPacketBytes)
 	// Fire the first sender report right after the first frame (early clock
 	// sync for the receiver), then every SRInterval.
 	lastSR := time.Now().Add(-cs.srv.cfg.SRInterval)

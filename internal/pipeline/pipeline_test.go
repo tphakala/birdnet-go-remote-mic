@@ -899,6 +899,7 @@ func TestStagesStampFramesContiguously(t *testing.T) {
 	t.Parallel()
 	t0 := time.Unix(1700000000, 0)
 	const base = 5000 // a stream position that is not zero
+	framesDur := func(frames, rate int) time.Duration { return time.Duration(frames) * time.Second / time.Duration(rate) }
 	periods := func(rate, ch int, sizes []int) []audio.Period {
 		total := 0
 		for _, n := range sizes {
@@ -957,11 +958,6 @@ func TestStagesStampFramesContiguously(t *testing.T) {
 			}
 		})
 	}
-}
-
-// framesDur is the duration of frames at rate Hz.
-func framesDur(frames, rate int) time.Duration {
-	return time.Duration(frames) * time.Second / time.Duration(rate)
 }
 
 // TestStagesLeavePositionGapAfterDroppedPeriod pins that audio the fan-out

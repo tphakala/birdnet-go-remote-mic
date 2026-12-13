@@ -37,6 +37,7 @@ func TestAppendFrame(t *testing.T) {
 		payload []byte
 	}
 	batch := payloadOf(2*320 + 100)
+	full := payloadOf(4 * 15360)
 	cases := []struct {
 		name  string
 		frame pipeline.Frame
@@ -48,9 +49,8 @@ func TestAppendFrame(t *testing.T) {
 			{startTS, batch[:320]}, {startTS + 160, batch[320:640]}, {startTS + 320, batch[640:]},
 		}},
 		{"payload no longer than PacketBytes is one packet", pipeline.Frame{Payload: payloadOf(320), Pos: 7, PacketBytes: 320, PacketTicks: 160}, []pkt{{startTS, payloadOf(320)}}},
-		{"batch of exactly MaxBatchPackets", pipeline.Frame{Payload: payloadOf(4 * 15360), Pos: 7, PacketBytes: 15360, PacketTicks: 3840}, []pkt{
-			{startTS, payloadOf(4 * 15360)[:15360]}, {startTS + 3840, payloadOf(4 * 15360)[15360:30720]},
-			{startTS + 7680, payloadOf(4 * 15360)[30720:46080]}, {startTS + 11520, payloadOf(4 * 15360)[46080:]},
+		{"batch of exactly MaxBatchPackets", pipeline.Frame{Payload: full, Pos: 7, PacketBytes: 15360, PacketTicks: 3840}, []pkt{
+			{startTS, full[:15360]}, {startTS + 3840, full[15360:30720]}, {startTS + 7680, full[30720:46080]}, {startTS + 11520, full[46080:]},
 		}},
 	}
 	for _, tc := range cases {
@@ -133,7 +133,7 @@ func TestAppendFrameRejectsOutOfContract(t *testing.T) {
 func TestAppendFrameAllocs(t *testing.T) {
 	s := rtpSender{pt: 96, ssrc: 42, startTS: 1000}
 	f := pipeline.Frame{Payload: payloadOf(4 * 15360), PacketBytes: 15360, PacketTicks: 3840}
-	buf := make([]byte, 0, pipeline.MaxBatchPackets*(4+rtp.HeaderSize+maxWriterPayload))
+	buf := make([]byte, 0, pipeline.MaxBatchPackets*(4+rtp.HeaderSize+pipeline.MaxPacketBytes))
 	allocs := testing.AllocsPerRun(100, func() {
 		out, _, ok := s.appendFrame(buf[:0], &f)
 		if !ok {

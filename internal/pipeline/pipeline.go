@@ -122,11 +122,12 @@ func (g Gate) admit(p *audio.Period) (ok bool, session uint64, captured time.Tim
 	return true, session, captured
 }
 
-// maxL16Payload caps an L16 RTP payload at 15360 bytes (20 ms of mono 384 kHz).
-// The hard protocol ceiling is higher (65523: the interleaved frame length
-// field covers the RTP packet, minus its 12-byte header), so this is a pacing
-// choice, not a limit.
-const maxL16Payload = 15360
+// MaxPacketBytes caps one RTP packet's payload at 15360 bytes (20 ms of mono
+// 384 kHz L16); the RTSP writer refuses a packet above it, and a batch Frame
+// holds at most MaxBatchPackets of them. The hard protocol ceiling is higher
+// (65523: the interleaved frame length field covers the RTP packet, minus its
+// 12-byte header), so this is a pacing choice, not a limit.
+const MaxPacketBytes = 15360
 
 // opusPacketSamples is the length of one Opus packet the stage emits, in
 // samples per channel at 48 kHz: 1920 (40 ms) for stereo, 2880 (60 ms) for
@@ -158,17 +159,21 @@ func framesDur(frames, rate int) time.Duration {
 const MaxBatchPackets = 4
 
 // pcmPacketFrames is the length in sample frames of one L16 packet the PCM
-// stage sends at rate and ch: 20 ms of audio, capped at maxL16Payload bytes,
+// stage sends at rate and ch: 20 ms of audio, capped at MaxPacketBytes bytes,
 // rounded down to whole frames (1097 frames, 15358 bytes, at 384 kHz with 7
 // channels), and at least one frame. A batch is MaxBatchPackets of these.
-// A frame size beyond maxL16Payload, or a non-positive channel count, gives
+// A frame size beyond MaxPacketBytes, or a non-positive channel count, gives
 // one frame, so the byte arithmetic below cannot overflow.
 func pcmPacketFrames(rate, ch int) int {
-	if ch <= 0 || ch > maxL16Payload/2 {
+	if ch <= 0 || ch > MaxPacketBytes/2 {
 		return 1
 	}
-	return max(min(rate/50, maxL16Payload/(2*ch)), 1) // 20 ms
+	return max(min(rate/50, MaxPacketBytes/(2*ch)), 1) // 20 ms
 }
+
+// pcmBatchFrames is the length in sample frames of the longest batch Frame
+// the PCM stage emits at rate and ch.
+func pcmBatchFrames(rate, ch int) int { return MaxBatchPackets * pcmPacketFrames(rate, ch) }
 
 // BurstFrames returns the most Frames the stage for s emits from periods
 // consecutive capture periods of periodFrames frames each, at rate with
@@ -199,7 +204,7 @@ func BurstFrames(s *config.Stream, rate, channels, periodFrames, periods int) in
 	} else {
 		// The PCM stage splits each period on its own, into batches of
 		// MaxBatchPackets packets of whole frames.
-		per := ceilDiv(pf, int64(MaxBatchPackets*pcmPacketFrames(rate, channels)))
+		per := ceilDiv(pf, int64(pcmBatchFrames(rate, channels)))
 		if per > math.MaxInt64/n {
 			return math.MaxInt32
 		}
@@ -229,7 +234,7 @@ func SubscriberDepth(s *config.Stream, rate, channels, periodFrames, periods int
 	// BurstFrames returned non-zero, so every input is positive. The divisions
 	// are chained (floor(floor(a/b)/c) is floor(a/(b*c))) so no product can
 	// overflow, on 32-bit arm or with a channel count no capture produces.
-	frameFrames := min(MaxBatchPackets*pcmPacketFrames(rate, channels), periodFrames)
+	frameFrames := min(pcmBatchFrames(rate, channels), periodFrames)
 	limit := max(maxQueueBytes/2/channels/frameFrames, 1)
 	return min(burst, limit)
 }
@@ -244,8 +249,8 @@ func NewPCM() Stage { return pcmStage{} }
 func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 	rate, ch := src.Negotiated()
 	frameBytes := 2 * ch
-	// packetBytes is at most maxL16Payload (pcmPacketFrames keeps it there for
-	// any channel count up to maxL16Payload/2, far above config.MaxChannels),
+	// packetBytes is at most MaxPacketBytes (pcmPacketFrames keeps it there for
+	// any channel count up to MaxPacketBytes/2, far above config.MaxChannels),
 	// so it and packetFrames fit Frame's 16-bit fields.
 	packetFrames := pcmPacketFrames(rate, ch)
 	packetBytes := packetFrames * frameBytes
@@ -253,7 +258,7 @@ func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 	// packetBytes, which the writer sends in one network write. The chunk is
 	// the packetizer's reused buffer; emit is done with it on return, since
 	// Feed.Push copies it.
-	pk := &l16.Packetizer{Channels: ch, MaxBytes: MaxBatchPackets * packetBytes}
+	pk := &l16.Packetizer{Channels: ch, MaxBytes: pcmBatchFrames(rate, ch) * frameBytes}
 
 	for {
 		period, err := src.Read()
