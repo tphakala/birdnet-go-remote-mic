@@ -248,10 +248,12 @@ func NewPCM() Stage { return pcmStage{} }
 
 func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 	rate, ch := src.Negotiated()
+	if ch < 1 || ch > MaxPacketBytes/2 {
+		return fmt.Errorf("pipeline: pcm requires 1 to %d channels, got %d", MaxPacketBytes/2, ch)
+	}
 	frameBytes := 2 * ch
-	// packetBytes is at most MaxPacketBytes (pcmPacketFrames keeps it there for
-	// any channel count up to MaxPacketBytes/2, far above config.MaxChannels),
-	// so it and packetFrames fit Frame's 16-bit fields.
+	// With ch bounded above, packetBytes is at most MaxPacketBytes, so it and
+	// packetFrames fit Frame's 16-bit fields.
 	packetFrames := pcmPacketFrames(rate, ch)
 	packetBytes := packetFrames * frameBytes
 	// Each Split chunk is one batch frame: up to MaxBatchPackets packets of

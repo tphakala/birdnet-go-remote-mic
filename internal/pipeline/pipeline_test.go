@@ -109,6 +109,20 @@ func TestPCMStagePacketAndBatchCaps(t *testing.T) {
 	}
 }
 
+// TestPCMStageRejectsUnservableChannelCount pins that the PCM stage refuses a
+// source whose channel count gives no valid packet (none, or a frame above the
+// 15360-byte packet cap, whose size would also wrap Frame.PacketBytes) before
+// it reads, rather than dividing by zero or emitting frames the writer rejects.
+func TestPCMStageRejectsUnservableChannelCount(t *testing.T) {
+	t.Parallel()
+	for _, ch := range []int{0, 7681} {
+		err := pipeline.NewPCM().Run(audio.NewFakeSource(48000, ch, nil), nil, func(pipeline.Frame) error { return nil })
+		if err == nil {
+			t.Errorf("%d channels: got nil error, want the stage to refuse the source", ch)
+		}
+	}
+}
+
 // TestBurstFrames runs each burst through the real stage and checks that
 // BurstFrames predicts the frames it emits, so the subscriber queues sized from
 // it cannot drift from what the stages do. carry frames are fed first as their
