@@ -294,7 +294,7 @@ func switchToBatch() {
 		log.Printf("scheduling: SCHED_BATCH not fully applied: %v", err)
 		return
 	}
-	log.Printf("scheduling: SCHED_BATCH on %d threads (%d already, %d left on another policy)",
+	log.Printf("scheduling: switched %d threads to SCHED_BATCH (%d already on it, %d left on another policy)",
 		res.Switched, res.AlreadyBatch, res.OtherPolicy)
 }
 

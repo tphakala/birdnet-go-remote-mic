@@ -310,7 +310,7 @@ func TestApplyRealThreads(t *testing.T) {
 	})
 	<-locked
 
-	if _, err := Apply(); errors.Is(err, unix.EPERM) {
+	if _, err := Apply(); errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOSYS) {
 		t.Skipf("sched_setattr refused here (a seccomp sandbox?): %v", err)
 	} else if err != nil {
 		t.Fatalf("Apply: %v", err)
