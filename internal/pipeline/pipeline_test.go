@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -267,6 +268,34 @@ func TestOpusStageStereo(t *testing.T) {
 	}
 }
 
+// TestOpusStageEmitsFullPacketsAtMaxBitrate pins that the stage's encode
+// buffer never constrains a packet at the configured bitrate cap. go-opus does
+// not fail on a short buffer: it lowers the bitrate until the packet fits, so
+// a clipping buffer shows only as packets that differ from those of an
+// encoder with room to spare. White noise at 510 kbps gives packets of about
+// 2800 bytes (60 ms mono) and 2500 bytes (40 ms stereo).
+func TestOpusStageEmitsFullPacketsAtMaxBitrate(t *testing.T) {
+	t.Parallel()
+	cfg := config.Opus{Bitrate: config.OpusMaxBitrate}
+	for _, ch := range []int{1, 2} {
+		r := rand.New(rand.NewPCG(1, 2))
+		noise := make([]byte, 4*opusPacketFrames(ch)*ch*2)
+		for i := 0; i < len(noise); i += 2 {
+			binary.LittleEndian.PutUint16(noise[i:], uint16(int16(r.IntN(60000)-30000)))
+		}
+		want := referenceOpus(t, cfg, noise, ch)
+		got := runOpus(t, cfg, [][]byte{noise}, ch, nil)
+		if len(got) != len(want) {
+			t.Fatalf("%d ch: emitted %d packets, want %d", ch, len(got), len(want))
+		}
+		for i := range want {
+			if !bytes.Equal(got[i], want[i]) {
+				t.Errorf("%d ch: packet %d is %d bytes, want the %d-byte packet of an unconstrained encoder", ch, i, len(got[i]), len(want[i]))
+			}
+		}
+	}
+}
+
 func TestOpusStageRejectsTooManyChannels(t *testing.T) {
 	t.Parallel()
 	// The config layer already forbids more than two Opus channels; the stage
@@ -371,7 +400,7 @@ func referenceOpus(t *testing.T, cfg config.Opus, pcm []byte, ch int) [][]byte {
 		t.Fatalf("NewEncoder: %v", err)
 	}
 	frame := make([]int16, opusPacketFrames(ch)*ch)
-	buf := make([]byte, 4000)
+	buf := make([]byte, 16000) // never constrains a packet, even at the bitrate cap
 	chunk := opusPacketFrames(ch) * ch * 2
 	out := make([][]byte, 0, len(pcm)/chunk)
 	for ; len(pcm) >= chunk; pcm = pcm[chunk:] {
