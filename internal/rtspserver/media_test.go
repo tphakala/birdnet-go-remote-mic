@@ -68,7 +68,8 @@ func serveWith(t *testing.T, cfg Config, tr *Track) string {
 }
 
 func TestEndToEndAgainstIngestClientL16(t *testing.T) {
-	const rate, periodFrames, periods = 48000, 960, 50
+	// 60 ms periods: each frame is a batch of three 20 ms packets in one write.
+	const rate, periodFrames, periods = 48000, 2880, 17
 	fakeSrc, wantPCM := sineSource(periods, periodFrames, rate)
 
 	frames := NewFeed()
@@ -139,9 +140,12 @@ func TestEndToEndAgainstIngestClientL16(t *testing.T) {
 	if !bytes.Equal(got[:len(wantPCM)], wantPCM) {
 		t.Error("reassembled PCM is not bit-identical to the source")
 	}
+	if want := periods * 3; len(pts) < want {
+		t.Fatalf("got %d packets, want at least %d (three per period)", len(pts), want)
+	}
 	for i := 1; i < len(pts); i++ {
-		if pts[i] <= pts[i-1] {
-			t.Fatalf("PTS not monotonic at frame %d: %v <= %v", i, pts[i], pts[i-1])
+		if d := pts[i] - pts[i-1]; d != 20*time.Millisecond {
+			t.Fatalf("PTS step at packet %d: got %v, want 20ms", i, d)
 		}
 	}
 	valid := false
@@ -371,16 +375,18 @@ func readWriterOutput(t *testing.T, conn net.Conn, done func(pkts, srs int) bool
 }
 
 // TestWriterSenderReportPairsCaptureWithPacketTimestamp pins that a sender
-// report names the capture time of the packet's first sample together with that
-// packet's own RTP timestamp, not the timestamp advanced past it.
+// report names the capture time of the frame's first sample together with the
+// RTP timestamp of the frame's first packet, not one advanced past it, and
+// counts every packet of a batch.
 func TestWriterSenderReportPairsCaptureWithPacketTimestamp(t *testing.T) {
 	serverConn, clientConn := net.Pipe()
 	const startTS = 123456
 	frames := NewFeed()
 	sub := mustSubscribe(t, frames)
 	cap0 := time.Unix(1700000000, 123456789)
-	frames.Push(pipeline.Frame{Payload: make([]byte, 320), Duration: 160, Captured: cap0})
-	frames.Push(pipeline.Frame{Payload: make([]byte, 320), Duration: 160, Pos: 160, Captured: cap0.Add(20 * time.Millisecond)})
+	const batchBytes = 2*320 + 100 // three packets, the last shorter
+	frames.Push(pipeline.Frame{Payload: make([]byte, batchBytes), Duration: 370, Captured: cap0, PacketBytes: 320, PacketTicks: 160})
+	frames.Push(pipeline.Frame{Payload: make([]byte, 320), Duration: 160, Pos: 370, Captured: cap0.Add(20 * time.Millisecond)})
 	track := &Track{Path: testPath, PayloadType: 96, Feed: frames}
 	srv := New(Config{SRInterval: time.Hour}, track)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -394,13 +400,16 @@ func TestWriterSenderReportPairsCaptureWithPacketTimestamp(t *testing.T) {
 		wg.Wait()
 	}()
 
-	pkts, srs := readWriterOutput(t, clientConn, func(p, r int) bool { return p > 0 && r > 0 }, nil)
+	pkts, srs := readWriterOutput(t, clientConn, func(p, r int) bool { return p >= 3 && r > 0 }, nil)
 	pkt, sr := pkts[0], srs[0]
 	if pkt.Timestamp != startTS || sr.RTPTimestamp != startTS {
 		t.Errorf("got packet timestamp %d and SR timestamp %d, want both %d", pkt.Timestamp, sr.RTPTimestamp, startTS)
 	}
 	if want := rtp.NTPFromTime(cap0); sr.NTPTimestamp != want {
 		t.Errorf("got SR NTP %d, want %d (first frame's capture time)", sr.NTPTimestamp, want)
+	}
+	if sr.PacketCount != 3 || sr.OctetCount != batchBytes {
+		t.Errorf("got SR packet count %d octet count %d, want 3 and %d", sr.PacketCount, sr.OctetCount, batchBytes)
 	}
 }
 

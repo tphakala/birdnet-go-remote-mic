@@ -538,7 +538,7 @@ export interface components {
             clientCount: number;
             /**
              * Format: int64
-             * @description Audio dropped because a client or the encoder was not keeping up (a client's drop counts once per client per dropped frame; the encoder's once per dropped capture period). Zero for devices that never served.
+             * @description Audio dropped because a client or the encoder was not keeping up (a client's drop counts once per client per dropped frame; the encoder's once per dropped capture period). A frame is one Opus packet, or for PCM a batch of up to four L16 packets from one capture period. Zero for devices that never served.
              */
             droppedFrames: number;
             /**
@@ -598,7 +598,7 @@ export interface components {
             clientCount: number;
             /**
              * Format: int64
-             * @description Audio dropped for this stream because a client or the encoder was not keeping up (a client's drop counts once per client per dropped frame; the encoder's once per dropped capture period). Zero when it never fell behind.
+             * @description Audio dropped for this stream because a client or the encoder was not keeping up (a client's drop counts once per client per dropped frame; the encoder's once per dropped capture period). A frame is one Opus packet, or for PCM a batch of up to four L16 packets from one capture period. Zero when it never fell behind.
              */
             droppedFrames: number;
         };

@@ -288,7 +288,8 @@ func (g geomSource) Close() error                     { return nil }
 // the ring the driver granted plus its slack, and each stream's subscriber
 // queue the frames its stage makes from a full fan-out queue: a capture that
 // resumes after a stall delivers that backlog at once, and neither queue may
-// drop it while a client plays.
+// drop it while a client plays. The exception is a PCM queue, capped at 8 MiB
+// of payload, which holds only that much of a larger backlog.
 func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 	const extra = 5
 	cases := []struct {
@@ -308,7 +309,10 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 		// the feed's 64-frame floor. Sized from the four device channels it
 		// would be 134 packets of 60 ms.
 		{"48 kHz opus stereo of 4 ch, long periods", 48000, 4, 2, config.ModeOpus, audio.Geometry{PeriodFrames: 48000, Periods: 2, BufferFrames: 96000}, 8, 200},
-		{"384 kHz pcm 8 ch", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 264},
+		{"384 kHz pcm 8 ch", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 66},
+		// 60 ms periods and a 2 s ring: 34 periods of 6 batches would be 204
+		// frames of 61440 bytes, so the queue is capped at 8 MiB, 136 frames.
+		{"384 kHz pcm 8 ch, capped at 8 MiB", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 23040, Periods: 33, BufferFrames: 760320}, 34, 136},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

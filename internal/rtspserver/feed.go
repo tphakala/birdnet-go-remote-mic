@@ -25,18 +25,22 @@ const (
 	// can be added later if someone needs one.
 	maxClients = 8
 	// subQueueDepth is the default and the minimum frames queued per
-	// subscriber: 3.84 s of mono Opus (60 ms packets), 2.56 s of stereo Opus
-	// (40 ms packets), or 1.28 s of 20 ms PCM frames. The appliance raises a
-	// stream's depth (NewFeedDepth) to hold the frames its stage makes from a
-	// full capture backlog (pipeline.BurstFrames), which matters where the
-	// 15360-byte L16 cap shortens PCM frames (2.5 ms at 384 kHz with eight
-	// channels).
+	// subscriber. A frame is an Opus packet or a PCM batch of up to four L16
+	// packets from one capture period (pipeline.MaxBatchPackets), so 64 frames
+	// hold 3.84 s of mono Opus (60 ms packets), 2.56 s of stereo Opus (40 ms
+	// packets), or 64 PCM batches (one per capture period wherever a period
+	// fits in one batch, such as 48 kHz mono up to 80 ms). The appliance
+	// raises a stream's depth (NewFeedDepth) to hold the frames its stage
+	// makes from a full capture backlog (pipeline.SubscriberDepth), which
+	// matters where short periods or the 15360-byte L16 packet cap make many
+	// frames.
 	subQueueDepth = 64
-	// maxSubQueueDepth caps a subscriber queue, bounding the memory a stalled
-	// client holds (512 frames of 15360 bytes is about 7.9 MB). It fits every
-	// geometry the appliance asks for; a driver that grants a longer ring than
-	// asked, or rounds to an odd period, can need more, and a slow subscriber
-	// then drops part of a burst, counted as dropped frames.
+	// maxSubQueueDepth caps a subscriber queue. It fits every geometry the
+	// appliance asks for; a driver that grants a longer ring than asked, or
+	// rounds to an odd period, can need more, and a slow subscriber then drops
+	// part of a burst, counted as dropped frames. The memory a stalled PCM
+	// client holds is bounded by pipeline.SubscriberDepth's 8 MiB cap, or by
+	// the 64-frame floor for a source that reports no geometry.
 	maxSubQueueDepth = 512
 )
 

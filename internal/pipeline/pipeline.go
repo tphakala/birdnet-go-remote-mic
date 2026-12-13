@@ -19,12 +19,26 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
 )
 
-// Frame is one RTP payload worth of media plus its duration in RTP ticks.
-// Payload is only valid during the emit callback (the stage reuses its
-// buffers); a consumer that retains it must copy it.
+// Frame is one or more RTP payloads worth of media plus its duration in RTP
+// ticks: an Opus packet, or a PCM batch of up to MaxBatchPackets L16 packets
+// from one capture period (see PacketBytes). Payload is only valid during the
+// emit callback (the stage reuses its buffers); a consumer that retains it
+// must copy it.
 type Frame struct {
 	Payload  []byte
-	Duration uint32 // payload length in RTP ticks: PCM = frames in this payload; Opus = opusPacketSamples
+	Duration uint32 // payload length in RTP ticks, all packets together: PCM = frames in this payload; Opus = opusPacketSamples
+	// PacketBytes is the size of each RTP packet's payload when Payload is a
+	// batch: the writer sends Payload as consecutive RTP packets of PacketBytes
+	// bytes (the last may be shorter), each PacketTicks ticks after the one
+	// before, in one network write. Zero means Payload is one RTP packet (Opus
+	// always), and so is a Payload no longer than PacketBytes. A batch holds at
+	// most MaxBatchPackets packets. Both fields are 16 bits (an L16 packet is
+	// at most 15360 bytes) and share Duration's word, so a Frame, copied into
+	// every subscriber queue, stays 72 bytes on 64-bit hosts.
+	PacketBytes uint16
+	// PacketTicks is the length of one full packet of a batch in RTP ticks;
+	// unused when PacketBytes is zero.
+	PacketTicks uint16
 	// Pos is the stream position (audio.Period.Pos) of the payload's first
 	// sample, in RTP ticks (frames at the capture rate, which is the RTP clock in
 	// both modes). The writer derives the RTP timestamp from it, so audio lost
@@ -108,11 +122,12 @@ func (g Gate) admit(p *audio.Period) (ok bool, session uint64, captured time.Tim
 	return true, session, captured
 }
 
-// maxL16Payload caps an L16 RTP payload at 15360 bytes (20 ms of mono 384 kHz).
-// The hard protocol ceiling is higher (65523: the interleaved frame length
-// field covers the RTP packet, minus its 12-byte header), so this is a pacing
-// choice, not a limit.
-const maxL16Payload = 15360
+// MaxPacketBytes caps one RTP packet's payload at 15360 bytes (20 ms of mono
+// 384 kHz L16); the RTSP writer refuses a packet above it, and a batch Frame
+// holds at most MaxBatchPackets of them. The hard protocol ceiling is higher
+// (65523: the interleaved frame length field covers the RTP packet, minus its
+// 12-byte header), so this is a pacing choice, not a limit.
+const MaxPacketBytes = 15360
 
 // opusPacketSamples is the length of one Opus packet the stage emits, in
 // samples per channel at 48 kHz: 1920 (40 ms) for stereo, 2880 (60 ms) for
@@ -137,20 +152,36 @@ func framesDur(frames, rate int) time.Duration {
 	return time.Duration(frames) * time.Second / time.Duration(rate)
 }
 
-// pcmPayloadBytes is the most bytes the PCM stage puts in one L16 payload at
-// rate and ch: 20 ms of audio, capped at maxL16Payload, and at least one frame.
-// The packetizer rounds it down to whole frames.
-func pcmPayloadBytes(rate, ch int) int {
-	frameBytes := 2 * ch
-	// rate/50 is capped before the multiply so a large rate cannot overflow
-	// it; the result is capped at maxL16Payload either way.
-	return max(min(min(rate/50, maxL16Payload)*frameBytes, maxL16Payload), frameBytes) // 20 ms
+// MaxBatchPackets is the most RTP packets one Frame carries. Four 20 ms L16
+// packets hold a 60 ms capture period with room for a driver that rounds the
+// period up to 80 ms, so a PCM stream whose period fits in one batch (for
+// example 48 kHz mono or stereo up to 80 ms) sends one frame, and one network
+// write, per period; a longer period, or the 15360-byte cap at high rates and
+// channel counts, makes several. A frame is at most 4 x 15360 bytes.
+const MaxBatchPackets = 4
+
+// pcmPacketFrames is the length in sample frames of one L16 packet the PCM
+// stage sends at rate and ch: 20 ms of audio, capped at MaxPacketBytes bytes,
+// rounded down to whole frames (1097 frames, 15358 bytes, at 384 kHz with 7
+// channels), and at least one frame. A batch is MaxBatchPackets of these.
+// A frame size beyond MaxPacketBytes, or a non-positive channel count, gives
+// one frame, so the byte arithmetic below cannot overflow.
+func pcmPacketFrames(rate, ch int) int {
+	if ch <= 0 || ch > MaxPacketBytes/2 {
+		return 1
+	}
+	return max(min(rate/50, MaxPacketBytes/(2*ch)), 1) // 20 ms
 }
+
+// pcmBatchFrames is the length in sample frames of the longest batch Frame
+// the PCM stage emits at rate and ch.
+func pcmBatchFrames(rate, ch int) int { return MaxBatchPackets * pcmPacketFrames(rate, ch) }
 
 // BurstFrames returns the most Frames the stage for s emits from periods
 // consecutive capture periods of periodFrames frames each, at rate with
-// channels selected. A subscriber queue that holds this many frames takes a
-// capture backlog of that many periods without a drop. Non-positive inputs
+// channels selected (a PCM frame is a batch of packets). A subscriber queue
+// that holds this many frames takes a capture backlog of that many periods
+// without a drop; SubscriberDepth bounds that for PCM. Non-positive inputs
 // give zero, and a count beyond math.MaxInt32 gives math.MaxInt32.
 func BurstFrames(s *config.Stream, rate, channels, periodFrames, periods int) int {
 	if rate <= 0 || channels <= 0 || periodFrames <= 0 || periods <= 0 {
@@ -173,20 +204,41 @@ func BurstFrames(s *config.Stream, rate, channels, periodFrames, periods int) in
 		}
 		frames = ceilDiv(n*pf, int64(opusPacketSamples(channels)))
 	} else {
-		// The PCM stage splits each period on its own, into payloads of whole
-		// frames: at least one, and exactly one when a frame alone fills the
-		// payload cap.
-		p := int64(1)
-		if channels <= maxL16Payload/2 {
-			p = max(int64(pcmPayloadBytes(rate, channels)/(2*channels)), 1)
-		}
-		per := ceilDiv(pf, p)
+		// The PCM stage splits each period on its own, into batches of
+		// MaxBatchPackets packets of whole frames.
+		per := ceilDiv(pf, int64(pcmBatchFrames(rate, channels)))
 		if per > math.MaxInt64/n {
 			return math.MaxInt32
 		}
 		frames = n * per
 	}
 	return int(min(frames, math.MaxInt32))
+}
+
+// maxQueueBytes bounds the PCM payload one subscriber queue holds.
+const maxQueueBytes = 8 << 20
+
+// SubscriberDepth returns the subscriber queue depth for the stream s: the
+// BurstFrames of a full capture backlog of periods periods of periodFrames
+// frames, except that a PCM queue holds at most 8 MiB of payload, counted at
+// the largest frame the stage makes at that geometry (a batch, or a whole
+// period when that is shorter). A batch frame is up to MaxBatchPackets
+// packets, so without the cap a stalled client could hold the feed's maximum
+// of 512 frames of 61440 bytes each.
+// A queue capped below the burst makes a slow subscriber drop part of a stall
+// backlog, counted as dropped frames. Unknown geometry (a file source)
+// returns 0, the feed's default depth.
+func SubscriberDepth(s *config.Stream, rate, channels, periodFrames, periods int) int {
+	burst := BurstFrames(s, rate, channels, periodFrames, periods)
+	if s.Mode == config.ModeOpus || burst == 0 {
+		return burst
+	}
+	// BurstFrames returned non-zero, so every input is positive. The divisions
+	// are chained (floor(floor(a/b)/c) is floor(a/(b*c))) so no product can
+	// overflow, on 32-bit arm or with a channel count no capture produces.
+	frameFrames := min(pcmBatchFrames(rate, channels), periodFrames)
+	limit := max(maxQueueBytes/2/channels/frameFrames, 1)
+	return min(burst, limit)
 }
 
 type pcmStage struct{}
@@ -198,8 +250,19 @@ func NewPCM() Stage { return pcmStage{} }
 
 func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 	rate, ch := src.Negotiated()
+	if ch < 1 || ch > MaxPacketBytes/2 {
+		return fmt.Errorf("pipeline: pcm requires 1 to %d channels, got %d", MaxPacketBytes/2, ch)
+	}
 	frameBytes := 2 * ch
-	pk := &l16.Packetizer{Channels: ch, MaxBytes: pcmPayloadBytes(rate, ch)}
+	// With ch bounded above, packetBytes is at most MaxPacketBytes, so it and
+	// packetFrames fit Frame's 16-bit fields.
+	packetFrames := pcmPacketFrames(rate, ch)
+	packetBytes := packetFrames * frameBytes
+	// Each Split chunk is one batch frame: up to MaxBatchPackets packets of
+	// packetBytes, which the writer sends in one network write. The chunk is
+	// the packetizer's reused buffer; emit is done with it on return, since
+	// Feed.Push copies it.
+	pk := &l16.Packetizer{Channels: ch, MaxBytes: pcmBatchFrames(rate, ch) * frameBytes}
 
 	for {
 		period, err := src.Read()
@@ -215,7 +278,7 @@ func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 		if !ok {
 			continue
 		}
-		// captured marks the end of the period; each payload is stamped with its own
+		// captured marks the end of the period; each batch is stamped with its own
 		// first sample, so the stamp matches the RTP timestamp the writer pairs it
 		// with.
 		total := len(period.Buf) / frameBytes
@@ -226,11 +289,13 @@ func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 			pos := period.Pos + uint64(emitted)
 			emitted += n
 			return emit(Frame{
-				Payload:  payload,
-				Duration: uint32(n),
-				Pos:      pos,
-				Captured: at,
-				Session:  session,
+				Payload:     payload,
+				Duration:    uint32(n),
+				Pos:         pos,
+				Captured:    at,
+				Session:     session,
+				PacketBytes: uint16(packetBytes),
+				PacketTicks: uint16(packetFrames),
 			})
 		}); err != nil {
 			return err
@@ -392,8 +457,9 @@ func CodecName(mode config.Mode) string {
 // Opus is always advertised as opus/48000/2 per RFC 7587, with sprop-stereo
 // reflecting the selection: 1 for a two-channel (stereo) stream, 0 for mono.
 // ptime is the Opus packet length the stage sends (60 ms mono, 40 ms stereo)
-// and, for L16, its longest payload (20 ms; the 15360-byte cap shortens
-// payloads at high rates and channel counts).
+// and, for L16, its longest packet (20 ms; the 15360-byte cap shortens
+// packets at high rates and channel counts). A PCM batch frame carries several
+// such packets, each with its own RTP header, so ptime stays true.
 func SDPSpec(s *config.Stream, name string, rate, channels int) sdp.WriteSpec {
 	if s.Mode == config.ModeOpus {
 		fmtp := "sprop-stereo=0"
