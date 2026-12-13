@@ -288,7 +288,8 @@ func (g geomSource) Close() error                     { return nil }
 // the ring the driver granted plus its slack, and each stream's subscriber
 // queue the frames its stage makes from a full fan-out queue: a capture that
 // resumes after a stall delivers that backlog at once, and neither queue may
-// drop it while a client plays.
+// drop it while a client plays. The exception is a PCM queue, capped at 8 MiB
+// of payload, which holds only that much of a larger backlog.
 func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 	const extra = 5
 	cases := []struct {
