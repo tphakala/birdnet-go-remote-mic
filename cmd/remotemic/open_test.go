@@ -308,7 +308,7 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 		// the feed's 64-frame floor. Sized from the four device channels it
 		// would be 134 packets of 60 ms.
 		{"48 kHz opus stereo of 4 ch, long periods", 48000, 4, 2, config.ModeOpus, audio.Geometry{PeriodFrames: 48000, Periods: 2, BufferFrames: 96000}, 8, 200},
-		{"384 kHz pcm 8 ch", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 264},
+		{"384 kHz pcm 8 ch", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 66},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

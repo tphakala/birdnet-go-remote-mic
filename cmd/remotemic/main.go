@@ -336,8 +336,9 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 	// The queues are sized from the ring the driver granted, so the backlog a
 	// capture delivers at once after a stall is queued rather than dropped: the
 	// fan-out holds the whole ring, and each subscriber the frames its stage
-	// makes from a full fan-out queue. A source that reports no geometry (a
-	// file source) keeps the minimum depths.
+	// makes from a full fan-out queue, a PCM queue up to 8 MiB of payload
+	// (pipeline.SubscriberDepth). A source that reports no geometry (a file
+	// source) keeps the minimum depths.
 	fanDepth := audio.FanoutDepth(granted, rate)
 
 	// Build every stream's stage, SDP and track before starting anything, so a
@@ -353,7 +354,7 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 			_ = base.Close()
 			return nil, fmt.Errorf("build sdp for %s: %w", s.Path, serr)
 		}
-		frames := rtspserver.NewFeedDepth(pipeline.BurstFrames(&s, rate, selCount, granted.PeriodFrames, fanDepth))
+		frames := rtspserver.NewFeedDepth(pipeline.SubscriberDepth(&s, rate, selCount, granted.PeriodFrames, fanDepth))
 		streams = append(streams, &streamRuntime{
 			stream: s,
 			stage:  stage,

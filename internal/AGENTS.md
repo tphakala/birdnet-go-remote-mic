@@ -16,7 +16,7 @@ not break.
   driver granted. `Geometry.BufferFrames` is a minimum the driver may
   shorten; the appliance asks for 500 ms (`cmd/remotemic/geometry.go`), and
   the fan-out and subscriber queues are sized from the granted ring
-  (`FanoutDepth`, `pipeline.BurstFrames`).
+  (`FanoutDepth`, `pipeline.SubscriberDepth`).
 - `filesource`: an `audio.Source` that plays a FLAC, Opus or WAV file, or a
   directory of them in name order (re-listed every pass, not recursive), in a
   loop, standing in for a sound card (platform-neutral; `cmd/remotemic` opens
@@ -30,9 +30,10 @@ not break.
   set through the API. The appliance never resolves or probes a `file:` id as
   ALSA (`resolveID`, `config.IsVirtualID`) and shows its capabilities only
   while it serves.
-- `pipeline`: `Stage` turns periods into RTP payload frames: `NewPCM` (L16)
-  and `NewOpus` (60 ms packets for mono, 40 ms for stereo, with a matching
-  SDP `ptime`). `Frame.Captured` is the capture
+- `pipeline`: `Stage` turns periods into RTP payload frames: `NewPCM` (L16
+  batches of up to `MaxBatchPackets` (4) packets of at most 20 ms from one
+  period, described by `Frame.PacketBytes`/`PacketTicks`) and `NewOpus`
+  (60 ms packets for mono, 40 ms for stereo, with a matching SDP `ptime`). `Frame.Captured` is the capture
   time of the payload's first sample (the instant its RTP timestamp names), and
   `Frame.Pos` is the stream position of that sample (the fan-out's running
   frame count, dropped and idle periods and audio a capture overrun lost
@@ -50,7 +51,8 @@ not break.
   nothing; PLAY subscribes to the track's `Feed` (453 at the cap, 404 once
   the feed is closed) and returns RTP-Info. `writer.go` is the single writer
   per connection, each with its own SSRC, sequence and timestamp (the timestamp
-  follows `Frame.Pos` from the connection's first frame). `Feed` is a
+  follows `Frame.Pos` from the connection's first frame); it sends a batch
+  frame as consecutive RTP packets in one write. `Feed` is a
   broadcast: `Push` copies the payload once and offers it to every
   subscriber's bounded queue without blocking, so a slow client drops only its
   own frames, and buffers nothing while no client is playing. The epoch and

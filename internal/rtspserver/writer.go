@@ -2,41 +2,111 @@ package rtspserver
 
 import (
 	"encoding/binary"
+	"slices"
 	"time"
 
 	rtsp "github.com/tphakala/go-audio-stream/rtsp"
 	"github.com/tphakala/go-audio-stream/rtsp/rtp"
+
+	"github.com/tphakala/birdnet-go-remote-mic/internal/pipeline"
 )
 
-// maxWriterPayload bounds a single RTP payload. The reused write buffer is
-// sized so AppendPacket never reallocates: a reallocation would move the packet
-// off the buffer and break the interleave prefix written into buf[0:4].
+// maxWriterPayload bounds a single RTP packet's payload; a batch frame holds
+// up to pipeline.MaxBatchPackets of them.
 const maxWriterPayload = 15360
 
+// rtpSender is one connection's RTP send state: its SSRC, sequence and
+// timestamp origin, and the counts its sender reports carry.
+type rtpSender struct {
+	pt      uint8
+	ssrc    uint32
+	ch      byte // interleaved channel
+	seq     uint16
+	startTS uint32
+	// basePos is the stream position of the first frame sent, which gets
+	// startTS. It is a flag, not packetCount == 0, because packetCount wraps.
+	basePos                 uint64
+	based                   bool
+	packetCount, octetCount uint32
+}
+
+// appendFrame appends f to dst as interleaved RTP packets ('$', channel,
+// length, packet), one per packet of the frame (see pipeline.Frame.PacketBytes),
+// and returns the extended slice and the RTP timestamp of the frame's first
+// packet. dst grows at most once, before the first packet, so a caller that
+// keeps the returned slice reuses its capacity. A frame outside the contract
+// (a bad PacketBytes or PacketTicks, a packet above maxWriterPayload, more
+// than pipeline.MaxBatchPackets packets) reports !ok with dst and the send
+// state untouched.
+func (s *rtpSender) appendFrame(dst []byte, f *pipeline.Frame) (out []byte, firstTS uint32, ok bool) {
+	pb := int(f.PacketBytes)
+	if pb > maxWriterPayload || (pb > 0 && f.PacketTicks == 0) {
+		return dst, 0, false
+	}
+	n := 1
+	if pb == 0 || len(f.Payload) <= pb {
+		if len(f.Payload) > maxWriterPayload {
+			return dst, 0, false
+		}
+		pb = len(f.Payload)
+	} else {
+		// pb is bounded above, so this product cannot overflow.
+		if len(f.Payload) > pipeline.MaxBatchPackets*pb {
+			return dst, 0, false
+		}
+		n = (len(f.Payload) + pb - 1) / pb
+	}
+	dst = slices.Grow(dst, n*(4+rtp.HeaderSize)+len(f.Payload))
+
+	basePos := s.basePos
+	if !s.based {
+		basePos = f.Pos
+	}
+	// The truncation is the intended 32-bit RTP timestamp wraparound (RFC 3550).
+	// A frame lost upstream or in this subscriber's queue leaves a gap of its
+	// length, since the timestamp follows the audio and not the frames received.
+	firstTS = s.startTS + uint32(f.Pos-basePos)
+	hdr := rtp.Header{Version: 2, PayloadType: s.pt, SequenceNumber: s.seq, Timestamp: firstTS, SSRC: s.ssrc}
+	start := len(dst)
+	rest := f.Payload
+	for range n {
+		chunk := rest[:min(pb, len(rest))]
+		rest = rest[len(chunk):]
+		off := len(dst)
+		dst = append(dst, '$', s.ch, 0, 0)
+		var err error
+		if dst, err = rtp.AppendPacket(dst, hdr, chunk); err != nil {
+			return dst[:start], 0, false
+		}
+		binary.BigEndian.PutUint16(dst[off+2:off+4], uint16(len(dst)-off-4))
+		hdr.SequenceNumber++                   // intended 16-bit wraparound
+		hdr.Timestamp += uint32(f.PacketTicks) // intended 32-bit wraparound
+	}
+	s.basePos, s.based = basePos, true
+	s.seq = hdr.SequenceNumber
+	s.packetCount += uint32(n)
+	s.octetCount += uint32(len(f.Payload))
+	return dst, firstTS, true
+}
+
 // runWriter is the playing session's single writer: it drains frames from the
-// connection's subscription and writes each as an interleaved RTP packet, then
-// emits an RTCP sender report every SRInterval. It owns the reused packet
-// buffer, and every write goes through writeRaw so it never interleaves with an
-// RTSP response. Each connection has its own SSRC, sequence and timestamp
-// state, so clients of one stream are independent. Timestamps follow the
-// frames' stream position (pipeline.Frame.Pos) from the first frame sent, so a
-// dropped frame leaves a gap; sequence numbers count packets sent.
+// connection's subscription and writes each frame's RTP packets (one, or a
+// PCM batch of several) in one network write, then emits an RTCP sender
+// report every SRInterval. It owns the reused packet buffer, sized once for
+// the largest frame seen, and every write goes through writeRaw so it never
+// interleaves with an RTSP response. Each connection has its own SSRC,
+// sequence and timestamp state, so clients of one stream are independent.
+// Timestamps follow the frames' stream position (pipeline.Frame.Pos) from the
+// first frame sent, so a dropped frame leaves a gap; sequence numbers count
+// packets sent.
 func (cs *connSession) runWriter(sub Subscription) {
 	// Declared first so it runs last (LIFO): cs.close() cancels the context and drops
 	// the socket, then this signals serveConn's join that the writer has fully exited.
 	defer close(cs.writerDone)
 	defer cs.close()
 
-	pt := uint8(cs.track.PayloadType)
-	ssrc := randU32()
-	seq := cs.startSeq
-	// basePos is the stream position of the first frame sent, which gets startTS.
-	// It is a flag, not packetCount == 0, because packetCount wraps.
-	var basePos uint64
-	based := false
-	var packetCount, octetCount uint32
-
-	buf := make([]byte, 4+rtp.HeaderSize+maxWriterPayload)
+	snd := rtpSender{pt: uint8(cs.track.PayloadType), ssrc: randU32(), ch: byte(cs.rtpCh), seq: cs.startSeq, startTS: cs.startTS}
+	buf := make([]byte, 0, 4+rtp.HeaderSize+maxWriterPayload)
 	// Fire the first sender report right after the first frame (early clock
 	// sync for the receiver), then every SRInterval.
 	lastSR := time.Now().Add(-cs.srv.cfg.SRInterval)
@@ -59,51 +129,35 @@ func (cs *connSession) runWriter(sub Subscription) {
 		// are read as one Snapshot so a rotation cannot split them. Returning here
 		// runs the same teardown as any other writer exit: defer cs.close()
 		// cancels the context and closes the socket, and serveConn's deferred
-		// cleanup unsubscribes.
+		// cleanup unsubscribes. It runs once per frame, before any of its packets
+		// is built.
 		if enabled, gen := cs.srv.cfg.Auth.Snapshot(); shouldEvict(enabled, gen, cs.authed.Load(), cs.authGen.Load()) {
 			// Record why this session ends so serveConn's cleanup reports an
 			// eviction rather than a plain dropped connection.
 			cs.evictReason.Store(int32(DisconnectEvicted))
 			return
 		}
-		if len(frame.Payload) > maxWriterPayload {
-			return // out-of-contract payload: tear down rather than corrupt the frame
+		out, firstTS, ok := snd.appendFrame(buf[:0], &frame)
+		if !ok {
+			return // out-of-contract frame: tear down rather than corrupt the stream
 		}
-		if !based {
-			basePos, based = frame.Pos, true
-		}
-		// The truncation is the intended 32-bit RTP timestamp wraparound (RFC 3550).
-		// A frame lost upstream or in this subscriber's queue leaves a gap of its
-		// length, since the timestamp follows the audio and not the frames received.
-		ts := cs.startTS + uint32(frame.Pos-basePos)
-		hdr := rtp.Header{Version: 2, PayloadType: pt, SequenceNumber: seq, Timestamp: ts, SSRC: ssrc}
-		pkt, aerr := rtp.AppendPacket(buf[4:4], hdr, frame.Payload)
-		if aerr != nil {
+		buf = out
+		if !cs.writeRaw(buf) {
 			return
 		}
-		plen := len(pkt)
-		buf[0] = '$'
-		buf[1] = byte(cs.rtpCh)
-		binary.BigEndian.PutUint16(buf[2:4], uint16(plen))
-		if !cs.writeRaw(buf[:4+plen]) {
-			return
-		}
-
-		seq++
-		packetCount++
-		octetCount += uint32(len(frame.Payload))
-		// frame.Captured is the capture time of the payload's first sample, the
-		// instant hdr.Timestamp names; pair it with that, not with the advanced ts.
+		// frame.Captured is the capture time of the frame's first sample, the
+		// instant its first packet's timestamp names; pair it with that, not with
+		// a later packet's.
 		lastCaptured = frame.Captured
-		lastTS = hdr.Timestamp
+		lastTS = firstTS
 
 		if time.Since(lastSR) >= cs.srv.cfg.SRInterval && !lastCaptured.IsZero() {
 			sr := rtp.SenderReport{
-				SSRC:         ssrc,
+				SSRC:         snd.ssrc,
 				NTPTimestamp: rtp.NTPFromTime(lastCaptured),
 				RTPTimestamp: lastTS,
-				PacketCount:  packetCount,
-				OctetCount:   octetCount,
+				PacketCount:  snd.packetCount,
+				OctetCount:   snd.octetCount,
 			}
 			// MarshalInterleaved allocates, which is fine at one SR per interval.
 			if raw, merr := rtsp.MarshalInterleaved(cs.rtcpCh, sr.Marshal()); merr == nil {

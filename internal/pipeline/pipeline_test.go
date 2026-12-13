@@ -54,29 +54,58 @@ func TestPCMStageRoundTrip(t *testing.T) {
 	}
 }
 
-func TestPCMStagePayloadCap(t *testing.T) {
+// TestPCMStagePacketAndBatchCaps pins how the PCM stage cuts a period into
+// batch frames: every packet is whole sample frames and at most 15360 bytes,
+// a frame holds at most pipeline.MaxBatchPackets packets, and PacketTicks is
+// the packet's length in frames, so the writer accepts every frame and sends
+// packets of the size the stage meant.
+func TestPCMStagePacketAndBatchCaps(t *testing.T) {
 	t.Parallel()
-	const rate, ch = 384000, 2
-	frameBytes := 2 * ch
-	period := make([]byte, 8000*frameBytes) // 32000 bytes, above the 15360 cap
-	src := audio.NewFakeSource(rate, ch, [][]byte{period})
-
-	count := 0
-	err := pipeline.NewPCM().Run(src, nil, func(f pipeline.Frame) error {
-		count++
-		if len(f.Payload)%frameBytes != 0 {
-			t.Errorf("payload len %d not frame-aligned", len(f.Payload))
-		}
-		if len(f.Payload) > 15360 {
-			t.Errorf("payload len %d exceeds cap 15360", len(f.Payload))
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	cases := []struct {
+		name                  string
+		rate, ch, frames      int
+		wantPacket, wantCount int
+	}{
+		// 60 ms is 92160 bytes: one full batch of 4 packets, then 2 packets.
+		{"384 kHz stereo spans two batches", 384000, 2, 23040, 15360, 2},
+		// 15360 is not a multiple of 14, so packets round down to 1097 frames.
+		{"384 kHz with 7 channels rounds to whole frames", 384000, 7, 4388, 15358, 1},
+		// 60 ms of 48 kHz mono is one frame of three 20 ms packets.
+		{"48 kHz mono 60 ms period is one batch", 48000, 1, 2880, 1920, 1},
 	}
-	if count < 2 {
-		t.Errorf("expected the oversized period to split into multiple payloads, got %d", count)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			frameBytes := 2 * tc.ch
+			src := audio.NewFakeSource(tc.rate, tc.ch, [][]byte{make([]byte, tc.frames*frameBytes)})
+			count, total := 0, 0
+			err := pipeline.NewPCM().Run(src, nil, func(f pipeline.Frame) error {
+				count++
+				total += len(f.Payload)
+				if int(f.PacketBytes) != tc.wantPacket {
+					t.Errorf("frame %d: got PacketBytes %d, want %d", count, f.PacketBytes, tc.wantPacket)
+				}
+				if int(f.PacketBytes)%frameBytes != 0 || f.PacketBytes > 15360 {
+					t.Errorf("frame %d: PacketBytes %d is not whole frames within 15360", count, f.PacketBytes)
+				}
+				if got := int(f.PacketTicks) * frameBytes; got != int(f.PacketBytes) {
+					t.Errorf("frame %d: got PacketTicks %d (%d bytes), want %d bytes", count, f.PacketTicks, got, f.PacketBytes)
+				}
+				if len(f.Payload) > pipeline.MaxBatchPackets*int(f.PacketBytes) || len(f.Payload)%frameBytes != 0 {
+					t.Errorf("frame %d: payload %d bytes is not whole frames within %d packets", count, len(f.Payload), pipeline.MaxBatchPackets)
+				}
+				if got := int(f.Duration) * frameBytes; got != len(f.Payload) {
+					t.Errorf("frame %d: got Duration %d, want %d", count, f.Duration, len(f.Payload)/frameBytes)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if count != tc.wantCount || total != tc.frames*frameBytes {
+				t.Errorf("got %d frames of %d bytes in all, want %d of %d", count, total, tc.wantCount, tc.frames*frameBytes)
+			}
+		})
 	}
 }
 
@@ -93,8 +122,8 @@ func TestBurstFrames(t *testing.T) {
 		rate, ch, carry, periodFrames, nper int
 		want                                int
 	}{
-		{"pcm remainder splits per period", config.ModePCM, 48000, 1, 0, 1024, 3, 6},
-		{"pcm at the l16 payload cap", config.ModePCM, 384000, 8, 0, 7680, 2, 16},
+		{"pcm remainder splits per period", config.ModePCM, 48000, 1, 0, 4000, 3, 6},
+		{"pcm at the l16 payload cap", config.ModePCM, 384000, 8, 0, 7680, 2, 4},
 		{"opus accumulates short periods", config.ModeOpus, 48000, 1, 0, 240, 132, 11},
 		{"opus frames straddle period boundaries", config.ModeOpus, 48000, 1, 0, 1024, 45, 16},
 		{"opus carried samples round the burst up", config.ModeOpus, 48000, 1, 2879, 3000, 1, 2},
@@ -135,7 +164,7 @@ func TestBurstFrames(t *testing.T) {
 // TestBurstFramesSaturates pins BurstFrames on values its signature accepts but
 // no capture produces: the result saturates at math.MaxInt32 rather than wrap
 // when narrowed to int, and a channel count whose frame size overflows still
-// counts one frame per payload. The expected values are the same on 32-bit
+// counts one sample frame per packet. The expected values are the same on 32-bit
 // and 64-bit int.
 func TestBurstFramesSaturates(t *testing.T) {
 	t.Parallel()
@@ -147,13 +176,41 @@ func TestBurstFramesSaturates(t *testing.T) {
 	}{
 		{"opus burst beyond int32", config.ModeOpus, 48000, 1, math.MaxInt, math.MaxInt, math.MaxInt32},
 		{"pcm burst beyond int32", config.ModePCM, 48000, 1, math.MaxInt, math.MaxInt, math.MaxInt32},
-		{"pcm frame size that overflows int", config.ModePCM, 48000, math.MaxInt/2 + 1, 960, 2, 1920},
-		{"pcm rate whose 20 ms of frames overflows int", config.ModePCM, math.MaxInt, 30, 960, 1, 4},
+		{"pcm frame size that overflows int", config.ModePCM, 48000, math.MaxInt/2 + 1, 960, 2, 480},
+		{"pcm rate whose 20 ms of frames overflows int", config.ModePCM, math.MaxInt, 30, 4096, 1, 4},
 	}
 	for _, tc := range cases {
 		s := config.Stream{Mode: tc.mode}
 		if got := pipeline.BurstFrames(&s, tc.rate, tc.ch, tc.periodFrames, tc.nper); got != tc.want {
 			t.Errorf("%s: BurstFrames = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestSubscriberDepth pins the subscriber queue depth: the burst a full
+// capture backlog makes, except that a PCM queue holds at most 8 MiB of
+// payload, and unknown geometry (a file source) leaves the feed's default.
+func TestSubscriberDepth(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                         string
+		mode                         config.Mode
+		rate, ch, periodFrames, nper int
+		want                         int
+	}{
+		{"48 kHz mono pcm is the burst", config.ModePCM, 48000, 1, 2880, 9, 9},
+		// 6 batches of 61440 bytes per period would make 204; 8 MiB holds 136.
+		{"384 kHz 8 ch pcm is capped at 8 MiB", config.ModePCM, 384000, 8, 23040, 34, 136},
+		// A period shorter than a batch makes frames of the period's 15360
+		// bytes, so 8 MiB holds 546 of them, not 136.
+		{"short pcm periods cap by period bytes", config.ModePCM, 384000, 8, 960, 1000, 546},
+		{"opus is not capped", config.ModeOpus, 48000, 1, 48000, 512, 8534},
+		{"unknown geometry keeps the default", config.ModePCM, 48000, 1, 0, 0, 0},
+	}
+	for _, tc := range cases {
+		s := config.Stream{Mode: tc.mode}
+		if got := pipeline.SubscriberDepth(&s, tc.rate, tc.ch, tc.periodFrames, tc.nper); got != tc.want {
+			t.Errorf("%s: SubscriberDepth = %d, want %d", tc.name, got, tc.want)
 		}
 	}
 }
@@ -835,46 +892,51 @@ func TestStagesDropPeriodsQueuedForEarlierSession(t *testing.T) {
 
 // TestStagesStampFramesContiguously pins that each frame's Captured and Pos
 // are those of its own first sample: they advance by exactly the durations of
-// the frames before it, across PCM payload splits (including an uneven last
-// payload), Opus frames that straddle periods, and a period size that changes
-// mid-stream.
+// the frames before it, across PCM batch splits (including an uneven last
+// batch, and a period longer than one batch), Opus frames that straddle
+// periods, and a period size that changes mid-stream.
 func TestStagesStampFramesContiguously(t *testing.T) {
 	t.Parallel()
-	const rate, ch = 48000, 2
-	// Multiples of 48 frames, so every duration is an exact number of nanoseconds.
-	sizes := []int{2016, 480, 1440, 960, 336, 2016}
-	total := 0
-	for _, n := range sizes {
-		total += n
-	}
 	t0 := time.Unix(1700000000, 0)
 	const base = 5000 // a stream position that is not zero
-	dur := func(frames int) time.Duration { return time.Duration(frames) * time.Second / rate }
-	periods := func() []audio.Period {
+	periods := func(rate, ch int, sizes []int) []audio.Period {
+		total := 0
+		for _, n := range sizes {
+			total += n
+		}
 		pcm := tonePCM(total, ch)
 		out := make([]audio.Period, 0, len(sizes))
 		done := 0
 		for _, n := range sizes {
 			pos := uint64(base + done)
 			done += n
-			out = append(out, audio.Period{Buf: pcm[:n*ch*2], Frames: n, Pos: pos, Captured: t0.Add(dur(done))})
+			out = append(out, audio.Period{Buf: pcm[:n*ch*2], Frames: n, Pos: pos, Captured: t0.Add(framesDur(done, rate))})
 			pcm = pcm[n*ch*2:]
 		}
 		return out
 	}
+	// Sizes are multiples of 48 frames at 48 kHz and of 384 at 384 kHz, so
+	// every duration is an exact number of nanoseconds.
+	mixed := []int{2016, 480, 1440, 960, 336, 2016, 4032}
 	for _, tc := range []struct {
-		name  string
-		stage pipeline.Stage
+		name     string
+		stage    pipeline.Stage
+		rate, ch int
+		sizes    []int
+		want     int // frames expected, or 0 for any
 	}{
-		{pipeline.CodecName(config.ModePCM), pipeline.NewPCM()},
-		{pipeline.CodecName(config.ModeOpus), pipeline.NewOpus(config.Opus{Bitrate: 64000})},
+		{pipeline.CodecName(config.ModePCM), pipeline.NewPCM(), 48000, 2, mixed, 0},
+		// A 60 ms period at 384 kHz stereo is two batches: the second starts
+		// 15360 frames (one full batch) into the period.
+		{pipeline.CodecName(config.ModePCM) + " 384 kHz", pipeline.NewPCM(), 384000, 2, []int{23040, 7680, 23040}, 5},
+		{pipeline.CodecName(config.ModeOpus), pipeline.NewOpus(config.Opus{Bitrate: 64000}), 48000, 2, mixed, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var elapsed uint32
 			frames := 0
-			err := tc.stage.Run(audio.NewPeriodSource(rate, ch, periods()), nil, func(f pipeline.Frame) error {
-				if want := t0.Add(dur(int(elapsed))); !f.Captured.Equal(want) {
+			err := tc.stage.Run(audio.NewPeriodSource(tc.rate, tc.ch, periods(tc.rate, tc.ch, tc.sizes)), nil, func(f pipeline.Frame) error {
+				if want := t0.Add(framesDur(int(elapsed), tc.rate)); !f.Captured.Equal(want) {
 					t.Errorf("frame %d: got Captured %v, want %v", frames, f.Captured, want)
 				}
 				if want := uint64(base) + uint64(elapsed); f.Pos != want {
@@ -887,11 +949,19 @@ func TestStagesStampFramesContiguously(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
+			if tc.want > 0 && frames != tc.want {
+				t.Fatalf("got %d frames, want %d", frames, tc.want)
+			}
 			if frames == 0 {
 				t.Fatal("no frames emitted")
 			}
 		})
 	}
+}
+
+// framesDur is the duration of frames at rate Hz.
+func framesDur(frames, rate int) time.Duration {
+	return time.Duration(frames) * time.Second / time.Duration(rate)
 }
 
 // TestStagesLeavePositionGapAfterDroppedPeriod pins that audio the fan-out
