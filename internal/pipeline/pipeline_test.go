@@ -115,10 +115,13 @@ func TestPCMStagePacketAndBatchCaps(t *testing.T) {
 // it reads, rather than dividing by zero or emitting frames the writer rejects.
 func TestPCMStageRejectsUnservableChannelCount(t *testing.T) {
 	t.Parallel()
-	for _, ch := range []int{0, 7681} {
-		err := pipeline.NewPCM().Run(audio.NewFakeSource(48000, ch, nil), nil, func(pipeline.Frame) error { return nil })
-		if err == nil {
-			t.Errorf("%d channels: got nil error, want the stage to refuse the source", ch)
+	for _, tc := range []struct {
+		ch     int
+		refuse bool
+	}{{0, true}, {1, false}, {7680, false}, {7681, true}} {
+		err := pipeline.NewPCM().Run(audio.NewFakeSource(48000, tc.ch, nil), nil, func(pipeline.Frame) error { return nil })
+		if (err != nil) != tc.refuse {
+			t.Errorf("%d channels: got error %v, want refused %v", tc.ch, err, tc.refuse)
 		}
 	}
 }
