@@ -68,11 +68,11 @@ func TestOpusStageEncoderBitrate(t *testing.T) {
 	}
 }
 
-// silence returns n periods of 960 mono frames, one Opus frame each.
+// silence returns n periods of mono audio, one Opus packet each.
 func silence(n int) [][]byte {
 	periods := make([][]byte, n)
 	for i := range periods {
-		periods[i] = make([]byte, opusFrameSamples*2)
+		periods[i] = make([]byte, opusPacketSamples(1)*2)
 	}
 	return periods
 }

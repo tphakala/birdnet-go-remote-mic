@@ -291,15 +291,22 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 	const extra = 5
 	cases := []struct {
 		name                string
-		rate, ch            int
+		rate, ch, sel       int // sel: channels the stream selects, the first sel of ch
 		mode                config.Mode
 		granted             audio.Geometry
 		wantFanout, wantSub int
 	}{
-		// 5 ms periods: Opus folds four into one frame, where PCM would emit one
-		// payload per period, so the subscriber depth pins the per-mode count.
-		{"48 kHz opus mono, short periods", 48000, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 240, Periods: 400, BufferFrames: 96000}, 400, 100},
-		{"384 kHz pcm 8 ch", 384000, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 264},
+		// 5 ms periods: Opus folds twelve into one 60 ms packet, where PCM would
+		// emit one payload per period. The 34-packet burst sits under the feed's
+		// 64-frame floor, so this row pins the floor; TestBurstFrames pins the
+		// Opus packet count.
+		{"48 kHz opus mono, short periods", 48000, 1, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 240, Periods: 400, BufferFrames: 96000}, 400, 64},
+		// One-second periods: the fan-out keeps its 8-period minimum, 8 s of
+		// audio, which is 200 packets of 40 ms for the stereo selection, above
+		// the feed's 64-frame floor. Sized from the four device channels it
+		// would be 134 packets of 60 ms.
+		{"48 kHz opus stereo of 4 ch, long periods", 48000, 4, 2, config.ModeOpus, audio.Geometry{PeriodFrames: 48000, Periods: 2, BufferFrames: 96000}, 8, 200},
+		{"384 kHz pcm 8 ch", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 264},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -310,7 +317,7 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 			defer swapOpenCaptureAt(func(*config.Device, int, audio.Geometry) (audio.Source, capture.Format, error) {
 				return &grantingCapture{audio.NewFakeSource(tc.rate, tc.ch, periods), tc.granted}, capture.FormatS16LE, nil
 			})()
-			chans := make([]int, tc.ch)
+			chans := make([]int, tc.sel)
 			for i := range chans {
 				chans[i] = i + 1
 			}

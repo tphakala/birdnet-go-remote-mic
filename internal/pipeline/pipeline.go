@@ -24,7 +24,7 @@ import (
 // buffers); a consumer that retains it must copy it.
 type Frame struct {
 	Payload  []byte
-	Duration uint32 // payload length in RTP ticks: PCM = frames in this payload; Opus = 960
+	Duration uint32 // payload length in RTP ticks: PCM = frames in this payload; Opus = opusPacketSamples
 	// Pos is the stream position (audio.Period.Pos) of the payload's first
 	// sample, in RTP ticks (frames at the capture rate, which is the RTP clock in
 	// both modes). The writer derives the RTP timestamp from it, so audio lost
@@ -114,8 +114,18 @@ func (g Gate) admit(p *audio.Period) (ok bool, session uint64, captured time.Tim
 // choice, not a limit.
 const maxL16Payload = 15360
 
-// opusFrameSamples is one 20 ms Opus frame at 48 kHz.
-const opusFrameSamples = 960
+// opusPacketSamples is the length of one Opus packet the stage emits, in
+// samples per channel at 48 kHz: 1920 (40 ms) for stereo, 2880 (60 ms) for
+// any other channel count, matching the len(Channels) == 2 test SDPSpec uses
+// for sprop-stereo. At the default bitrates such a packet averages about 960 B
+// (mono) or 1280 B (stereo), within one TCP segment, and no packet exceeds
+// 60 ms.
+func opusPacketSamples(ch int) int {
+	if ch == 2 {
+		return 1920
+	}
+	return 2880
+}
 
 // framesDur is the duration of frames sample instants at rate Hz. It returns 0
 // for a non-positive rate, so a source that misreports its rate costs only the
@@ -155,12 +165,13 @@ func BurstFrames(s *config.Stream, rate, channels, periodFrames, periods int) in
 	}
 	var frames int64
 	if s.Mode == config.ModeOpus {
-		// The stage carries samples across periods into whole 960-sample frames,
-		// so the worst carry adds at most one frame to the burst's own count.
+		// The stage carries samples across periods into whole packets
+		// (opusPacketSamples), so the worst carry adds at most one packet to the
+		// burst's own count.
 		if pf > math.MaxInt64/n {
 			return math.MaxInt32
 		}
-		frames = ceilDiv(n*pf, opusFrameSamples)
+		frames = ceilDiv(n*pf, int64(opusPacketSamples(channels)))
 	} else {
 		// The PCM stage splits each period on its own, into payloads of whole
 		// frames: at least one, and exactly one when a frame alone fills the
@@ -246,8 +257,9 @@ func newOpusEncoder(cfg opus.EncoderConfig) (opusEncoder, error) {
 }
 
 // NewOpus returns an Opus encode stage. It requires 48 kHz capture with one or
-// two channels (mono or stereo) and emits one Opus packet per 20 ms frame (960
-// samples per channel); a trailing partial frame at teardown is dropped.
+// two channels (mono or stereo) and emits one Opus packet per 60 ms of mono
+// (2880 samples) or 40 ms of stereo (1920 samples per channel); a trailing
+// partial packet at teardown is dropped.
 func NewOpus(cfg config.Opus) Stage { return &opusStage{bitrate: cfg.Bitrate} }
 
 func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
@@ -268,15 +280,20 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 		return err
 	}
 
-	// One 20 ms Opus frame is opusFrameSamples per channel of interleaved PCM, so
-	// the accumulator fills to opusFrameSamples*ch before each Encode (mono is the
-	// ch==1 case). A frame lasts opusFrameSamples (960) RTP ticks: the Opus RTP
-	// clock counts samples of a single channel at 48 kHz (RFC 7587), so the length
-	// is 960 regardless of the channel count. The writer takes the timestamp from
-	// Frame.Pos, so it moves by 960 per frame only when no audio was lost.
-	frameSamples := opusFrameSamples * ch // interleaved int16 per 20 ms frame
-	acc := make([]int16, 0, frameSamples) // reused accumulator
-	encBuf := make([]byte, 4000)          // one Opus packet fits easily
+	// One packet is packetSamples per channel of interleaved PCM, so the
+	// accumulator fills to packetSamples*ch before each Encode. A packet lasts
+	// packetSamples RTP ticks (2880 mono, 1920 stereo): the Opus RTP clock counts
+	// samples of a single channel at 48 kHz (RFC 7587), whatever the channel
+	// count. The writer takes the timestamp from Frame.Pos, so it moves by
+	// packetSamples per packet only when no audio was lost.
+	packetSamples := opusPacketSamples(ch)
+	accLen := packetSamples * ch    // interleaved int16 per packet
+	acc := make([]int16, 0, accLen) // reused accumulator
+	// A 60 ms packet is at most three 1275-byte Opus frames plus a few header
+	// bytes, under 4000 at the 510 kbps bitrate cap. Keep the buffer at or below
+	// 7656 bytes: go-opus reuses its multiframe scratch buffer only up to that
+	// size and allocates on every 40 or 60 ms encode beyond it.
+	encBuf := make([]byte, 4000)
 	// session is the play session the encoder state belongs to. When the gate
 	// reports another session, the encoder resets and drops the stale partial
 	// frame (a period queued for another session never gets here), so a
@@ -325,7 +342,7 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 				frameStart = captured.Add(-framesDur(len(pcm)/2/ch, rate))
 				framePos = period.Pos + uint64((len(period.Buf)-len(pcm))/2/ch)
 			}
-			take := min(frameSamples-len(acc), len(pcm)/2)
+			take := min(accLen-len(acc), len(pcm)/2)
 			start := len(acc)
 			acc = acc[:start+take]
 			dst := acc[start:]
@@ -333,14 +350,14 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 				dst[i] = int16(binary.LittleEndian.Uint16(pcm[i*2:]))
 			}
 			pcm = pcm[take*2:]
-			if len(acc) < frameSamples {
+			if len(acc) < accLen {
 				break
 			}
 			n, eerr := enc.Encode(acc, encBuf)
 			if eerr != nil {
 				return eerr
 			}
-			if err := emit(Frame{Payload: encBuf[:n], Duration: opusFrameSamples, Pos: framePos, Captured: frameStart, Session: session}); err != nil {
+			if err := emit(Frame{Payload: encBuf[:n], Duration: uint32(packetSamples), Pos: framePos, Captured: frameStart, Session: session}); err != nil {
 				return err
 			}
 			acc = acc[:0]
@@ -374,6 +391,9 @@ func CodecName(mode config.Mode) string {
 // the stream's own values (the selected channel count feeds the L16 rtpmap).
 // Opus is always advertised as opus/48000/2 per RFC 7587, with sprop-stereo
 // reflecting the selection: 1 for a two-channel (stereo) stream, 0 for mono.
+// ptime is the Opus packet length the stage sends (60 ms mono, 40 ms stereo)
+// and, for L16, its longest payload (20 ms; the 15360-byte cap shortens
+// payloads at high rates and channel counts).
 func SDPSpec(s *config.Stream, name string, rate, channels int) sdp.WriteSpec {
 	if s.Mode == config.ModeOpus {
 		fmtp := "sprop-stereo=0"
@@ -389,6 +409,7 @@ func SDPSpec(s *config.Stream, name string, rate, channels int) sdp.WriteSpec {
 			Channels:     2,
 			Control:      "trackID=0",
 			FMTP:         fmtp,
+			Ptime:        opusPacketSamples(len(s.Channels)) / 48, // 60 mono, 40 stereo
 		}
 	}
 	return sdp.WriteSpec{

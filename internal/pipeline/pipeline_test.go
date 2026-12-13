@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -94,9 +95,10 @@ func TestBurstFrames(t *testing.T) {
 	}{
 		{"pcm remainder splits per period", config.ModePCM, 48000, 1, 0, 1024, 3, 6},
 		{"pcm at the l16 payload cap", config.ModePCM, 384000, 8, 0, 7680, 2, 16},
-		{"opus accumulates short periods", config.ModeOpus, 48000, 1, 0, 240, 132, 33},
-		{"opus frames straddle period boundaries", config.ModeOpus, 48000, 1, 0, 1024, 15, 16},
-		{"opus carried samples round the burst up", config.ModeOpus, 48000, 1, 959, 1000, 1, 2},
+		{"opus accumulates short periods", config.ModeOpus, 48000, 1, 0, 240, 132, 11},
+		{"opus frames straddle period boundaries", config.ModeOpus, 48000, 1, 0, 1024, 45, 16},
+		{"opus carried samples round the burst up", config.ModeOpus, 48000, 1, 2879, 3000, 1, 2},
+		{"stereo opus counts 40 ms packets", config.ModeOpus, 48000, 2, 0, 960, 6, 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,12 +161,13 @@ func TestBurstFramesSaturates(t *testing.T) {
 func TestOpusStageFraming(t *testing.T) {
 	t.Parallel()
 	const rate, ch = 48000, 1
-	// Four 480-sample periods => 1920 samples => two 960-sample Opus frames.
+	// Four half-packet periods => two 60 ms (2880-sample) Opus packets.
+	half := opusPacketFrames(ch) / 2
 	periods := make([][]byte, 4)
 	for k := range periods {
-		b := make([]byte, 480*2)
-		for i := range 480 {
-			v := int16(8000 * math.Sin(2*math.Pi*440*float64(k*480+i)/rate))
+		b := make([]byte, half*2)
+		for i := range half {
+			v := int16(8000 * math.Sin(2*math.Pi*440*float64(k*half+i)/rate))
 			binary.LittleEndian.PutUint16(b[i*2:], uint16(v))
 		}
 		periods[k] = b
@@ -175,19 +178,19 @@ func TestOpusStageFraming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}
-	pcm := make([]int16, opusFrameSamplesTest)
+	pcm := make([]int16, opusPacketFrames(ch))
 	frames := 0
 	err = pipeline.NewOpus(config.Opus{Bitrate: 64000}).Run(src, nil, func(f pipeline.Frame) error {
 		frames++
-		if f.Duration != 960 {
-			t.Errorf("frame %d duration = %d, want 960", frames, f.Duration)
+		if f.Duration != 2880 {
+			t.Errorf("frame %d duration = %d, want 2880", frames, f.Duration)
 		}
 		n, derr := dec.Decode(f.Payload, pcm)
 		if derr != nil {
 			t.Fatalf("Decode: %v", derr)
 		}
-		if n != 960 {
-			t.Errorf("decoded %d samples, want 960", n)
+		if n != 2880 {
+			t.Errorf("decoded %d samples, want 2880", n)
 		}
 		return nil
 	})
@@ -202,17 +205,18 @@ func TestOpusStageFraming(t *testing.T) {
 func TestOpusStageStereo(t *testing.T) {
 	t.Parallel()
 	const rate, ch = 48000, 2
-	// Four 480-frame stereo periods => 1920 frames => two 960-frame Opus frames.
-	// Each frame carries opusFrameSamplesTest*ch interleaved samples.
+	// Four half-packet stereo periods => two 40 ms (1920-frame) Opus packets.
+	// Each packet carries opusPacketFrames(ch)*ch interleaved samples.
+	half := opusPacketFrames(ch) / 2
 	periods := make([][]byte, 4)
 	for k := range periods {
-		b := make([]byte, 480*ch*2) // 480 frames, 2 channels, S16LE
-		for i := range 480 {
+		b := make([]byte, half*ch*2) // half frames, 2 channels, S16LE
+		for i := range half {
 			// Distinct tones per channel (left louder than right); the per-channel
 			// energy asserted after the loop pins interleaved stereo, not a doubled
 			// mono, and catches a dropped or swapped channel.
-			l := int16(8000 * math.Sin(2*math.Pi*440*float64(k*480+i)/rate))
-			r := int16(6000 * math.Sin(2*math.Pi*660*float64(k*480+i)/rate))
+			l := int16(8000 * math.Sin(2*math.Pi*440*float64(k*half+i)/rate))
+			r := int16(6000 * math.Sin(2*math.Pi*660*float64(k*half+i)/rate))
 			binary.LittleEndian.PutUint16(b[(i*ch+0)*2:], uint16(l))
 			binary.LittleEndian.PutUint16(b[(i*ch+1)*2:], uint16(r))
 		}
@@ -224,20 +228,20 @@ func TestOpusStageStereo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}
-	pcm := make([]int16, opusFrameSamplesTest*ch)
+	pcm := make([]int16, opusPacketFrames(ch)*ch)
 	frames := 0
 	var sumL2, sumR2 float64 // decoded per-channel energy (left vs right)
 	err = pipeline.NewOpus(config.Opus{Bitrate: 96000}).Run(src, nil, func(f pipeline.Frame) error {
 		frames++
-		if f.Duration != 960 {
-			t.Errorf("frame %d duration = %d, want 960", frames, f.Duration)
+		if f.Duration != 1920 {
+			t.Errorf("frame %d duration = %d, want 1920", frames, f.Duration)
 		}
 		n, derr := dec.Decode(f.Payload, pcm)
 		if derr != nil {
 			t.Fatalf("Decode: %v", derr)
 		}
-		if n != 960 {
-			t.Errorf("decoded %d samples per channel, want 960", n)
+		if n != 1920 {
+			t.Errorf("decoded %d samples per channel, want 1920", n)
 		}
 		for i := range n {
 			l, r := float64(pcm[i*2]), float64(pcm[i*2+1])
@@ -264,6 +268,34 @@ func TestOpusStageStereo(t *testing.T) {
 	}
 }
 
+// TestOpusStageEmitsFullPacketsAtMaxBitrate pins that the stage's encode
+// buffer never constrains a packet at the configured bitrate cap. go-opus does
+// not fail on a short buffer: it lowers the bitrate until the packet fits, so
+// a clipping buffer shows only as packets that differ from those of an
+// encoder with room to spare. White noise at 510 kbps gives packets of about
+// 2800 bytes (60 ms mono) and 2500 bytes (40 ms stereo).
+func TestOpusStageEmitsFullPacketsAtMaxBitrate(t *testing.T) {
+	t.Parallel()
+	cfg := config.Opus{Bitrate: config.OpusMaxBitrate}
+	for _, ch := range []int{1, 2} {
+		r := rand.New(rand.NewPCG(1, 2))
+		noise := make([]byte, 4*opusPacketFrames(ch)*ch*2)
+		for i := 0; i < len(noise); i += 2 {
+			binary.LittleEndian.PutUint16(noise[i:], uint16(int16(r.IntN(60000)-30000)))
+		}
+		want := referenceOpus(t, cfg, noise, ch)
+		got := runOpus(t, cfg, [][]byte{noise}, ch, nil)
+		if len(got) != len(want) {
+			t.Fatalf("%d ch: emitted %d packets, want %d", ch, len(got), len(want))
+		}
+		for i := range want {
+			if !bytes.Equal(got[i], want[i]) {
+				t.Errorf("%d ch: packet %d is %d bytes, want the %d-byte packet of an unconstrained encoder", ch, i, len(got[i]), len(want[i]))
+			}
+		}
+	}
+}
+
 func TestOpusStageRejectsTooManyChannels(t *testing.T) {
 	t.Parallel()
 	// The config layer already forbids more than two Opus channels; the stage
@@ -280,7 +312,15 @@ func TestOpusStageRejectsTooManyChannels(t *testing.T) {
 	}
 }
 
-const opusFrameSamplesTest = 960
+// opusPacketFrames is the Opus stage's packet length in frames: 60 ms for
+// mono, 40 ms for stereo. Tests derive input sizes from it so each feeds whole
+// packets.
+func opusPacketFrames(ch int) int {
+	if ch == 2 {
+		return 1920
+	}
+	return 2880
+}
 
 // gateStep is one gate answer: whether a client plays, and its session.
 type gateStep struct {
@@ -349,17 +389,19 @@ func splitPeriods(pcm []byte, frames, ch int) [][]byte {
 }
 
 // referenceOpus encodes pcm with a freshly built encoder in consecutive whole
-// 960-frame chunks, dropping a partial tail, exactly as a stage fed the same
-// audio must.
+// packets (opusPacketFrames), dropping a partial tail, exactly as a stage fed
+// the same audio must. It fails the test on fewer than two packets, since a
+// comparison with an empty or one-packet reference would pass without
+// exercising the stage's framing.
 func referenceOpus(t *testing.T, cfg config.Opus, pcm []byte, ch int) [][]byte {
 	t.Helper()
 	enc, err := opus.NewEncoder(opus.EncoderConfig{SampleRate: 48000, Channels: ch, Bitrate: cfg.EffectiveBitrate(ch)})
 	if err != nil {
 		t.Fatalf("NewEncoder: %v", err)
 	}
-	frame := make([]int16, opusFrameSamplesTest*ch)
-	buf := make([]byte, 4000)
-	chunk := opusFrameSamplesTest * ch * 2
+	frame := make([]int16, opusPacketFrames(ch)*ch)
+	buf := make([]byte, 16000) // never constrains a packet, even at the bitrate cap
+	chunk := opusPacketFrames(ch) * ch * 2
 	out := make([][]byte, 0, len(pcm)/chunk)
 	for ; len(pcm) >= chunk; pcm = pcm[chunk:] {
 		for i := range frame {
@@ -370,6 +412,9 @@ func referenceOpus(t *testing.T, cfg config.Opus, pcm []byte, ch int) [][]byte {
 			t.Fatalf("Encode: %v", err)
 		}
 		out = append(out, append([]byte(nil), buf[:n]...))
+	}
+	if len(out) < 2 {
+		t.Fatalf("reference run made %d packets, want at least 2 (feed more audio)", len(out))
 	}
 	return out
 }
@@ -392,13 +437,14 @@ func runOpus(t *testing.T, cfg config.Opus, periods [][]byte, ch int, gate pipel
 // real capture delivers, whose size the driver negotiates: a period can end
 // mid-frame, carry the rest of one frame and the start of the next, or hold
 // several whole frames. For each size the stage must emit exactly what a fresh
-// encoder emits for the same audio cut into 960-frame chunks.
+// encoder emits for the same audio cut into whole packets.
 func TestOpusStageArbitraryPeriodSizes(t *testing.T) {
 	t.Parallel()
 	cfg := config.Opus{Bitrate: 64000}
 	for _, ch := range []int{1, 2} {
-		for _, frames := range []int{441, 1024, 1500, 2881} {
-			pcm := tonePCM(6*frames, ch)
+		for _, frames := range []int{441, 1024, 1500, 2881, 5761} {
+			// At least three packets of audio, plus a partial tail.
+			pcm := tonePCM((3*opusPacketFrames(ch)/frames+2)*frames, ch)
 			want := referenceOpus(t, cfg, pcm, ch)
 			got := runOpus(t, cfg, splitPeriods(pcm, frames, ch), ch, nil)
 			if len(got) != len(want) {
@@ -540,11 +586,12 @@ func TestStagesIgnoreEmptyPeriodWhileActive(t *testing.T) {
 	})
 	t.Run("opus", func(t *testing.T) {
 		t.Parallel()
-		// 480-sample periods, two per 960-sample frame, with an empty period in
-		// the middle of each frame: a stage that treated it as a boundary would
-		// encode a partial frame.
+		// Half-packet periods, two per packet, with an empty period in the
+		// middle of each packet: a stage that treated it as a boundary would
+		// encode a partial packet.
 		cfg := config.Opus{Bitrate: 64000}
-		audioPeriods := splitPeriods(tonePCM(4*480, 1), 480, 1)
+		half := opusPacketFrames(1) / 2
+		audioPeriods := splitPeriods(tonePCM(4*half, 1), half, 1)
 		periods := [][]byte{audioPeriods[0], nil, audioPeriods[1], audioPeriods[2], nil, audioPeriods[3]}
 		got := runOpus(t, cfg, periods, 1, nil)
 		var all []byte
@@ -570,10 +617,11 @@ func TestStagesIgnoreEmptyPeriodWhileActive(t *testing.T) {
 // before the gap is kept (the frame boundaries shift).
 func TestOpusStageResumesWithFreshEncoder(t *testing.T) {
 	t.Parallel()
-	// 480-sample periods: two make one 960-sample frame. Periods 0-2 are active
-	// (one full frame plus a half frame left in the accumulator), 3-4 idle, and
-	// 5-10 active again (three frames).
-	periods := splitPeriods(tonePCM(11*480, 1), 480, 1)
+	// Half-packet periods: two make one packet. Periods 0-2 are active (one
+	// full packet plus a half packet left in the accumulator), 3-4 idle, and
+	// 5-10 active again (three packets).
+	half := opusPacketFrames(1) / 2
+	periods := splitPeriods(tonePCM(11*half, 1), half, 1)
 	pattern := []bool{true, true, true, false, false, true, true, true, true, true, true}
 	cfg := config.Opus{Bitrate: 64000}
 
@@ -605,10 +653,11 @@ func TestOpusStageResumesWithFreshEncoder(t *testing.T) {
 // nor its half-filled frame.
 func TestOpusStageNewSessionWithoutIdleGetsFreshEncoder(t *testing.T) {
 	t.Parallel()
-	// 480-sample periods: two make one 960-sample frame. Periods 0-2 play in
-	// session 1 (one full frame plus a half frame left in the accumulator) and
-	// periods 3-8 in session 2 (three frames).
-	periods := splitPeriods(tonePCM(9*480, 1), 480, 1)
+	// Half-packet periods: two make one packet. Periods 0-2 play in session 1
+	// (one full packet plus a half packet left in the accumulator) and periods
+	// 3-8 in session 2 (three packets).
+	half := opusPacketFrames(1) / 2
+	periods := splitPeriods(tonePCM(9*half, 1), half, 1)
 	steps := make([]gateStep, len(periods))
 	for i := range steps {
 		steps[i] = gateStep{on: true, session: 1}
@@ -643,17 +692,20 @@ func TestOpusStageNewSessionWithoutIdleGetsFreshEncoder(t *testing.T) {
 
 // TestNilGateAdmitsTaggedPeriods pins that a stage given no gate encodes
 // every period it is fed, tagged with a play session or not, carrying each
-// period's session and the capture time of its first sample (20 ms before the
-// period's stamp, which marks its end) onto its frames: a nil gate is no trap
-// that silently drops a gated fan-out's audio.
+// period's session and the capture time of its first sample (one period
+// before the period's stamp, which marks its end) onto its first frame: a nil
+// gate is no trap that silently drops a gated fan-out's audio. Each period is
+// one mono Opus packet long, since a session change discards a partial packet.
 func TestNilGateAdmitsTaggedPeriods(t *testing.T) {
 	t.Parallel()
 	base := time.Unix(1700000000, 0)
-	raw := splitPeriods(tonePCM(3*960, 1), 960, 1)
+	frames := opusPacketFrames(1)
+	periodDur := time.Duration(frames) * time.Second / 48000
+	raw := splitPeriods(tonePCM(3*frames, 1), frames, 1)
 	periods := func() []audio.Period {
 		out := make([]audio.Period, len(raw))
 		for i, b := range raw {
-			out[i] = audio.Period{Buf: b, Frames: 960, Session: uint64(i), Captured: base.Add(time.Duration(i) * time.Second)}
+			out[i] = audio.Period{Buf: b, Frames: frames, Session: uint64(i), Captured: base.Add(time.Duration(i) * time.Second)}
 		}
 		return out
 	}
@@ -668,7 +720,9 @@ func TestNilGateAdmitsTaggedPeriods(t *testing.T) {
 			t.Parallel()
 			seen := map[uint64]time.Time{}
 			err := tc.stage.Run(audio.NewPeriodSource(48000, 1, periods()), nil, func(f pipeline.Frame) error {
-				seen[f.Session] = f.Captured
+				if _, ok := seen[f.Session]; !ok {
+					seen[f.Session] = f.Captured
+				}
 				return nil
 			})
 			if err != nil {
@@ -680,7 +734,7 @@ func TestNilGateAdmitsTaggedPeriods(t *testing.T) {
 					t.Errorf("period %d (session %d): no frame emitted, want it admitted", i, i)
 					continue
 				}
-				if want := base.Add(time.Duration(i)*time.Second - 20*time.Millisecond); !got.Equal(want) {
+				if want := base.Add(time.Duration(i)*time.Second - periodDur); !got.Equal(want) {
 					t.Errorf("period %d: got Captured %v, want %v", i, got, want)
 				}
 			}
@@ -697,15 +751,16 @@ func TestNilGateAdmitsTaggedPeriods(t *testing.T) {
 // time.
 func TestStagesDropPeriodsQueuedForEarlierSession(t *testing.T) {
 	t.Parallel()
-	// 480-sample mono periods, two per Opus frame: periods 0-2 were queued for
-	// session 1 and periods 3-8 for session 2, and the gate reports session 2
-	// for every read (the stage caught up only after the second PLAY).
-	raw := splitPeriods(tonePCM(9*480, 1), 480, 1)
+	// Half-packet mono periods (30 ms), two per Opus packet: periods 0-2 were
+	// queued for session 1 and periods 3-8 for session 2, and the gate reports
+	// session 2 for every read (the stage caught up only after the second PLAY).
+	half := opusPacketFrames(1) / 2
+	raw := splitPeriods(tonePCM(9*half, 1), half, 1)
 	base := time.Unix(1700000000, 0)
 	tagged := func() []audio.Period {
 		out := make([]audio.Period, len(raw))
 		for i, b := range raw {
-			out[i] = audio.Period{Buf: b, Frames: 480, Pos: uint64(i) * 480, Session: 1, Captured: base.Add(time.Duration(i) * 10 * time.Millisecond)}
+			out[i] = audio.Period{Buf: b, Frames: half, Pos: uint64(i * half), Session: 1, Captured: base.Add(time.Duration(i) * 30 * time.Millisecond)}
 			if i >= 3 {
 				out[i].Session = 2
 			}
@@ -732,9 +787,9 @@ func TestStagesDropPeriodsQueuedForEarlierSession(t *testing.T) {
 	checkTags := func(name string, frames []pipeline.Frame) {
 		t.Helper()
 		// Period 3 is the first admitted; its stamp marks its end, so its first
-		// sample was captured 10 ms (480 frames) earlier. Frame 0 must start there
+		// sample was captured 30 ms (one period) earlier. Frame 0 must start there
 		// exactly: a dropped earlier-session period contributes no frame start.
-		first := base.Add(2 * 10 * time.Millisecond)
+		first := base.Add(2 * 30 * time.Millisecond)
 		for i, f := range frames {
 			if f.Session != 2 {
 				t.Errorf("%s frame %d: got session %d, want 2", name, i, f.Session)
@@ -850,12 +905,14 @@ func TestStagesLeavePositionGapAfterDroppedPeriod(t *testing.T) {
 	const base = 1000 // a stream position that is not zero
 	t0 := time.Unix(1700000000, 0)
 	dur := func(frames int) time.Duration { return time.Duration(frames) * time.Second / rate }
-	// p0 holds one whole Opus frame and half of the next; p1 (480 frames) was
-	// dropped by the fan-out; p2..p5 follow.
-	const postGap = 1440 + 480 // first frame after the dropped period
-	pcm := tonePCM(postGap+4*480, ch)
+	// p0 holds one whole Opus packet and half of the next; p1 (half a packet)
+	// was dropped by the fan-out; p2..p5 follow, half a packet each.
+	pkt := opusPacketFrames(ch)
+	half := pkt / 2
+	postGap := pkt + 2*half // first frame after the dropped period
+	pcm := tonePCM(postGap+4*half, ch)
 	periods := make([]audio.Period, 0, 5)
-	for _, r := range [][2]int{{0, 1440}, {postGap, 480}, {postGap + 480, 480}, {postGap + 960, 480}, {postGap + 1440, 480}} {
+	for _, r := range [][2]int{{0, pkt + half}, {postGap, half}, {postGap + half, half}, {postGap + 2*half, half}, {postGap + 3*half, half}} {
 		at, n := r[0], r[1]
 		periods = append(periods, audio.Period{
 			Buf: pcm[at*2 : (at+n)*2], Frames: n, Pos: uint64(base + at), Captured: t0.Add(dur(at + n)),
@@ -895,10 +952,10 @@ func TestStagesLeavePositionGapAfterDroppedPeriod(t *testing.T) {
 		t.Parallel()
 		cfg := config.Opus{Bitrate: 64000}
 		got := run(t, pipeline.NewOpus(cfg))
-		// Frame 0 is p0[0:960]; the 480 frames after it are discarded; the
-		// post-gap audio (p2..p5, 1920 frames) is two whole frames.
-		wantPos := []uint64{base, uint64(base + postGap), uint64(base + postGap + 960)}
-		wantAt := []time.Time{t0, t0.Add(dur(postGap)), t0.Add(dur(postGap + 960))}
+		// Frame 0 is p0's first packet; the half packet after it is discarded;
+		// the post-gap audio (p2..p5) is two whole packets.
+		wantPos := []uint64{base, uint64(base + postGap), uint64(base + postGap + pkt)}
+		wantAt := []time.Time{t0, t0.Add(dur(postGap)), t0.Add(dur(postGap + pkt))}
 		if len(got) != len(wantPos) {
 			t.Fatalf("got %d frames, want %d", len(got), len(wantPos))
 		}
@@ -911,7 +968,7 @@ func TestStagesLeavePositionGapAfterDroppedPeriod(t *testing.T) {
 			}
 		}
 		// One encoder run over the audio that was sent, no reset at the gap.
-		sent := append(append([]byte(nil), pcm[:960*2]...), pcm[postGap*2:]...)
+		sent := append(append([]byte(nil), pcm[:pkt*2]...), pcm[postGap*2:]...)
 		for i, w := range referenceOpus(t, cfg, sent, ch) {
 			if !bytes.Equal(got[i].Payload, w) {
 				t.Errorf("frame %d differs from the encoder's output over the audio that was sent", i)
@@ -925,19 +982,20 @@ func TestStagesLeavePositionGapAfterDroppedPeriod(t *testing.T) {
 // run is long enough to pass the encoder's one-time lazy allocation. Not
 // parallel: AllocsPerRun counts allocations process-wide.
 func TestStageRunAllocsPerPeriod(t *testing.T) {
-	const rate, ch = 48000, 2
+	const rate = 48000
 	gate := pipeline.Gate(func() (bool, uint64) { return true, 1 })
 	emit := func(pipeline.Frame) error { return nil }
 	for _, tc := range []struct {
-		name   string
-		stage  pipeline.Stage
-		frames int
+		name       string
+		stage      pipeline.Stage
+		ch, frames int
 	}{
-		{pipeline.CodecName(config.ModePCM), pipeline.NewPCM(), 2016},
-		{pipeline.CodecName(config.ModeOpus), pipeline.NewOpus(config.Opus{Bitrate: 64000}), 1440},
+		{pipeline.CodecName(config.ModePCM), pipeline.NewPCM(), 2, 2016},
+		{pipeline.CodecName(config.ModeOpus) + " stereo", pipeline.NewOpus(config.Opus{Bitrate: 64000}), 2, 1440},
+		{pipeline.CodecName(config.ModeOpus) + " mono", pipeline.NewOpus(config.Opus{Bitrate: 64000}), 1, 1440},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buf := tonePCM(tc.frames, ch)
+			buf := tonePCM(tc.frames, tc.ch)
 			base := time.Unix(1700000000, 0)
 			mk := func(n int) []audio.Period {
 				out := make([]audio.Period, n)
@@ -948,7 +1006,7 @@ func TestStageRunAllocsPerPeriod(t *testing.T) {
 			}
 			run := func(periods []audio.Period) float64 {
 				return testing.AllocsPerRun(10, func() {
-					if err := tc.stage.Run(audio.NewPeriodSource(rate, ch, periods), gate, emit); err != nil {
+					if err := tc.stage.Run(audio.NewPeriodSource(rate, tc.ch, periods), gate, emit); err != nil {
 						t.Fatalf("Run: %v", err)
 					}
 				})
@@ -993,11 +1051,14 @@ func TestOpusStageSessionChangeRederivesFrameStart(t *testing.T) {
 	t.Parallel()
 	t1 := time.Unix(1700000000, 0)
 	t2 := t1.Add(time.Second)
-	pcm := tonePCM(1440+960, 1)
+	pkt := opusPacketFrames(1)
+	first := pkt + pkt/2
+	dur := func(frames int) time.Duration { return time.Duration(frames) * time.Second / 48000 }
+	pcm := tonePCM(first+pkt, 1)
 	periods := []audio.Period{
-		// One whole frame, then half of the next: the second is left partial.
-		{Buf: pcm[:1440*2], Frames: 1440, Session: 1, Captured: t1},
-		{Buf: pcm[1440*2:], Frames: 960, Session: 2, Captured: t2},
+		// One whole packet, then half of the next: the second is left partial.
+		{Buf: pcm[:first*2], Frames: first, Session: 1, Captured: t1},
+		{Buf: pcm[first*2:], Frames: pkt, Session: 2, Captured: t2},
 	}
 	var got []time.Time
 	err := pipeline.NewOpus(config.Opus{Bitrate: 64000}).Run(audio.NewPeriodSource(48000, 1, periods), nil, func(f pipeline.Frame) error {
@@ -1007,9 +1068,9 @@ func TestOpusStageSessionChangeRederivesFrameStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	// The first period yields a frame stamped at its start, the second one whole
-	// frame stamped at its own start.
-	want := []time.Time{t1.Add(-30 * time.Millisecond), t2.Add(-20 * time.Millisecond)}
+	// The first period yields a packet stamped at its start, the second one
+	// whole packet stamped at its own start.
+	want := []time.Time{t1.Add(-dur(first)), t2.Add(-dur(pkt))}
 	if len(got) != len(want) {
 		t.Fatalf("got %d frames, want %d", len(got), len(want))
 	}
@@ -1031,6 +1092,10 @@ func TestSDPSpec(t *testing.T) {
 	if op.EncodingName != "opus" || op.ClockRate != 48000 || op.Channels != 2 || op.PayloadType != 97 {
 		t.Errorf("Opus spec unexpected: %+v", op)
 	}
+	// ptime names the packet length the stage emits: 60 ms mono, 40 ms stereo.
+	if op.Ptime != 60 {
+		t.Errorf("mono Opus ptime = %d, want 60", op.Ptime)
+	}
 	if !strings.Contains(op.FMTP, "sprop-stereo=0") {
 		t.Errorf("Opus fmtp missing sprop-stereo=0: %q", op.FMTP)
 	}
@@ -1046,6 +1111,9 @@ func TestSDPSpec(t *testing.T) {
 	}
 	if strings.Contains(stereo.FMTP, "sprop-stereo=0") {
 		t.Errorf("stereo Opus fmtp must not contain sprop-stereo=0: %q", stereo.FMTP)
+	}
+	if stereo.Ptime != 40 {
+		t.Errorf("stereo Opus ptime = %d, want 40", stereo.Ptime)
 	}
 }
 
