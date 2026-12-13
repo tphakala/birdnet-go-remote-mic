@@ -11,6 +11,10 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/pipeline"
 )
 
+// writerBufInit is the writer's starting buffer: one packet of the largest
+// payload, which every unbatched frame fits.
+const writerBufInit = 4 + rtp.HeaderSize + pipeline.MaxPacketBytes
+
 // rtpSender is one connection's RTP send state: its SSRC, sequence and
 // timestamp origin, and the counts its sender reports carry.
 type rtpSender struct {
@@ -29,8 +33,9 @@ type rtpSender struct {
 // appendFrame appends f to dst as interleaved RTP packets ('$', channel,
 // length, packet), one per packet of the frame (see pipeline.Frame.PacketBytes),
 // and returns the extended slice and the RTP timestamp of the frame's first
-// packet. dst grows at most once, before the first packet, so a caller that
-// keeps the returned slice reuses its capacity. A frame outside the contract
+// packet. dst grows at most once, before the first packet, and for a batch
+// to hold a full batch of its packet size, so a caller that keeps the
+// returned slice grows it once per connection. A frame outside the contract
 // (a bad PacketBytes or PacketTicks, a packet above pipeline.MaxPacketBytes, more
 // than pipeline.MaxBatchPackets packets) reports !ok with dst and the send
 // state untouched.
@@ -52,7 +57,14 @@ func (s *rtpSender) appendFrame(dst []byte, f *pipeline.Frame) (out []byte, firs
 		}
 		n = (len(f.Payload) + pb - 1) / pb
 	}
-	dst = slices.Grow(dst, n*(4+rtp.HeaderSize)+len(f.Payload))
+	need := n*(4+rtp.HeaderSize) + len(f.Payload)
+	if f.PacketBytes > 0 {
+		// Room for a full batch at this packet size, so a stream whose first
+		// frame is a short batch (a client that joined mid-period) grows the
+		// buffer once, not again on its first full batch.
+		need = max(need, pipeline.MaxBatchPackets*(4+rtp.HeaderSize+int(f.PacketBytes)))
+	}
+	dst = slices.Grow(dst, need)
 
 	basePos := s.basePos
 	if !s.based {
@@ -88,8 +100,9 @@ func (s *rtpSender) appendFrame(dst []byte, f *pipeline.Frame) (out []byte, firs
 // runWriter is the playing session's single writer: it drains frames from the
 // connection's subscription and writes each frame's RTP packets (one, or a
 // PCM batch of several) in one network write, then emits an RTCP sender
-// report every SRInterval. It owns the reused packet buffer, sized once for
-// the largest frame seen, and every write goes through writeRaw so it never
+// report every SRInterval. It owns the reused packet buffer, which starts at
+// one packet and grows once to a full batch for a PCM stream whose frames
+// need more, and every write goes through writeRaw so it never
 // interleaves with an RTSP response. Each connection has its own SSRC,
 // sequence and timestamp state, so clients of one stream are independent.
 // Timestamps follow the frames' stream position (pipeline.Frame.Pos) from the
@@ -102,7 +115,7 @@ func (cs *connSession) runWriter(sub Subscription) {
 	defer cs.close()
 
 	snd := rtpSender{pt: uint8(cs.track.PayloadType), ssrc: randU32(), ch: byte(cs.rtpCh), seq: cs.startSeq, startTS: cs.startTS}
-	buf := make([]byte, 0, 4+rtp.HeaderSize+pipeline.MaxPacketBytes)
+	buf := make([]byte, 0, writerBufInit)
 	// Fire the first sender report right after the first frame (early clock
 	// sync for the receiver), then every SRInterval.
 	lastSR := time.Now().Add(-cs.srv.cfg.SRInterval)

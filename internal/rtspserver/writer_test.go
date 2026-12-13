@@ -127,13 +127,22 @@ func TestAppendFrameRejectsOutOfContract(t *testing.T) {
 	}
 }
 
-// TestAppendFrameAllocs pins that building a full batch into a buffer with
-// room allocates nothing. Not parallel: AllocsPerRun counts allocations
-// process-wide.
+// TestAppendFrameAllocs pins that the writer's buffer, starting at the size
+// runWriter gives it, grows once for a stream's batches and then allocates
+// nothing, even when the first frame is a period's short trailing batch (a
+// client that joined mid-period). Not parallel: AllocsPerRun counts
+// allocations process-wide.
 func TestAppendFrameAllocs(t *testing.T) {
 	s := rtpSender{pt: 96, ssrc: 42, startTS: 1000}
-	f := pipeline.Frame{Payload: payloadOf(4 * 15360), PacketBytes: 15360, PacketTicks: 3840}
-	buf := make([]byte, 0, pipeline.MaxBatchPackets*(4+rtp.HeaderSize+pipeline.MaxPacketBytes))
+	buf := make([]byte, 0, 4+rtp.HeaderSize+pipeline.MaxPacketBytes) // runWriter's starting size, writerBufInit
+	short := pipeline.Frame{Payload: payloadOf(2 * 15360), PacketBytes: 15360, PacketTicks: 3840}
+	out, _, ok := s.appendFrame(buf, &short)
+	if !ok {
+		t.Fatal("short batch rejected")
+	}
+	buf = out
+	grown := cap(buf)
+	f := pipeline.Frame{Payload: payloadOf(4 * 15360), Pos: 7680, PacketBytes: 15360, PacketTicks: 3840}
 	allocs := testing.AllocsPerRun(100, func() {
 		out, _, ok := s.appendFrame(buf[:0], &f)
 		if !ok {
@@ -142,8 +151,8 @@ func TestAppendFrameAllocs(t *testing.T) {
 		buf = out
 		f.Pos += 15360
 	})
-	if allocs != 0 {
-		t.Errorf("got %v allocations per frame, want 0", allocs)
+	if allocs != 0 || cap(buf) != grown {
+		t.Errorf("got %v allocations per frame and capacity %d after the first full batch, want 0 and %d (no growth after the first batch)", allocs, cap(buf), grown)
 	}
 }
 
