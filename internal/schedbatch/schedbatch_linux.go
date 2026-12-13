@@ -99,7 +99,12 @@ func apply(s threadSys, passes int) (Result, error) {
 			}
 			// Pass back what was read: sched_setattr also sets the nice
 			// value, and lowering it (to 0 on a niced process) is refused.
+			// Runtime is the exception: kernels 6.12 and later report a fair
+			// thread's time slice there, and writing it back would pin the
+			// slice as a custom one, so later tuning of the system's base
+			// slice would no longer reach the thread. Zero keeps the default.
 			attr.Policy = unix.SCHED_BATCH
+			attr.Runtime = 0
 			err = s.set(tid, attr)
 			if errors.Is(err, unix.ESRCH) {
 				done[tid] = true

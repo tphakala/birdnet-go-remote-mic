@@ -78,7 +78,8 @@ func TestApplySwitchesNormalThreadsKeepingNice(t *testing.T) {
 	t.Parallel()
 	f := &fakeThreads{attrs: map[int]unix.SchedAttr{
 		1: normal(0),
-		2: normal(5),
+		// Kernels 6.12 and later report a fair thread's slice in Runtime.
+		2: {Policy: unix.SCHED_NORMAL, Nice: 5, Runtime: 2_800_000},
 		3: {Policy: unix.SCHED_NORMAL, Nice: -3, Flags: unix.SCHED_FLAG_RESET_ON_FORK},
 	}}
 	res, err := apply(f.sys(), maxPasses)
