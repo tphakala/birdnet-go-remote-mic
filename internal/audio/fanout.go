@@ -34,7 +34,9 @@ const (
 // at fanoutMaxSpan and fanoutMaxDepth, and never below fanoutBuffer. A capture
 // that resumes after a stall shorter than its ring delivers the backlog back to
 // back, and within those caps a queue this deep takes it without dropping a
-// period. A geometry the source could not report gives fanoutBuffer.
+// period. A rate above math.MaxInt32 is counted as math.MaxInt32, so for such
+// a rate the caps come out shorter. A geometry the source could not report
+// gives fanoutBuffer.
 func FanoutDepth(g Geometry, rate int) int {
 	if g.PeriodFrames <= 0 || g.Periods <= 0 || rate <= 0 {
 		return fanoutBuffer
