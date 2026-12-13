@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -424,8 +425,13 @@ func TestCloseUnblocksRead(t *testing.T) {
 }
 
 func TestReadDoesNotAllocate(t *testing.T) {
-	// Not parallel: AllocsPerRun counts allocations process-wide.
-	const frames = testRate * 5
+	// Not parallel: MemStats counts allocations process-wide.
+	// 600 Reads span two Ogg page boundaries of the Opus fixture (254
+	// packets per page), so an allocation per page shows twice.
+	const (
+		reads  = 600
+		frames = (1 + reads + 10) * periodFrames
+	)
 	pcm := noise(frames, 2)
 	for _, tc := range []struct {
 		name string
@@ -444,14 +450,27 @@ func TestReadDoesNotAllocate(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer closeQuiet(s)
-				readN(t, s, 10)
-				got := testing.AllocsPerRun(100, func() {
+				// One warm-up read: the decoders allocate nothing after
+				// their first read. A blocking select allocates a sudog
+				// only when its P's cache and the central cache, which a
+				// GC empties, are both empty, so pin one P as AllocsPerRun
+				// does and let the warm-up read fill its cache after a GC.
+				defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+				runtime.GC()
+				readN(t, s, 1)
+				// Sum rather than average, which rounds a few allocations
+				// down to zero. MemStats counts the whole process, which
+				// rarely allocates once outside Read, so allow one.
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				for range reads {
 					if _, err := s.Read(); err != nil {
 						t.Fatal(err)
 					}
-				})
-				if got != 0 {
-					t.Fatalf("allocs per Read = %v, want 0", got)
+				}
+				runtime.ReadMemStats(&after)
+				if got := after.Mallocs - before.Mallocs; got > 1 {
+					t.Fatalf("allocs over %d Reads = %d, want at most 1", reads, got)
 				}
 			})
 		})
