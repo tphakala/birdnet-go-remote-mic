@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tphakala/birdnet-go-remote-mic/internal/schedbatch"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/service"
 )
 
@@ -331,7 +332,49 @@ func stubRunAppliance(t *testing.T) *bool {
 	started := new(bool)
 	runAppliance = func(string, serveOverrides, bool, string) error { *started = true; return nil }
 	t.Cleanup(func() { runAppliance = prev })
+	stubSchedBatch(t, nil)
 	return started
+}
+
+// stubSchedBatch replaces the SCHED_BATCH switch with a counter returning
+// err, so a test of serve never changes the test binary's scheduling.
+func stubSchedBatch(t *testing.T, err error) *int {
+	t.Helper()
+	prev := applySchedBatch
+	calls := new(int)
+	applySchedBatch = func() (schedbatch.Result, error) { *calls++; return schedbatch.Result{}, err }
+	t.Cleanup(func() { applySchedBatch = prev })
+	return calls
+}
+
+// TestServeSwitchesToBatchOnlyWhenServing asserts serve switches the
+// process to SCHED_BATCH before the appliance starts, and still starts it
+// when the switch fails, while --check and a refused serve leave the
+// scheduling alone.
+func TestServeSwitchesToBatchOnlyWhenServing(t *testing.T) {
+	path := tempConfig(t)
+	seedConfigWithToken(t, path, tokenOld)
+	t.Setenv(configEnv, "")
+
+	stubRunAppliance(t)
+	calls := stubSchedBatch(t, errors.New("refused"))
+	// atStart is the switch count when the appliance starts, -1 until then.
+	atStart := -1
+	runAppliance = func(string, serveOverrides, bool, string) error { atStart = *calls; return nil }
+	if code, _, errOut := runCLI(cmdServe, flagConfig, path, argCheck); code != 0 || atStart != 0 || *calls != 0 {
+		t.Errorf("serve --check: exit %d switches at start %d, after %d, stderr %q, want it to run with no switch", code, atStart, *calls, errOut)
+	}
+
+	stubEUID(t, os.Geteuid()+1)
+	atStart = -1
+	if code, _, _ := runCLI(cmdServe, flagConfig, path); code != 1 || atStart != -1 || *calls != 0 {
+		t.Errorf("serve refused: exit %d switches at start %d, after %d, want no start and no switch", code, atStart, *calls)
+	}
+
+	stubEUID(t, os.Geteuid())
+	if code, _, errOut := runCLI(cmdServe, flagConfig, path); code != 0 || atStart != 1 || *calls != 1 {
+		t.Errorf("serve: exit %d switches at start %d, after %d, stderr %q, want one switch before the appliance starts, despite the error", code, atStart, *calls, errOut)
+	}
 }
 
 // TestServeRefusesAnotherAccount asserts serve run by hand as an account
@@ -408,6 +451,7 @@ func TestServeStartedBySystemdKeepsWorkingDirectory(t *testing.T) {
 	prevRun := runAppliance
 	runAppliance = func(p string, _ serveOverrides, _ bool, _ string) error { gotPath = p; return nil }
 	t.Cleanup(func() { runAppliance = prevRun })
+	stubSchedBatch(t, nil)
 
 	if code, _, errOut := runCLI(cmdServe); code != 0 || gotPath != configDefault {
 		t.Errorf("serve under systemd: exit %d path %q stderr %q, want %q", code, gotPath, errOut, configDefault)

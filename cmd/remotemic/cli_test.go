@@ -166,6 +166,7 @@ func TestServeRejectsInvalidListenOverride(t *testing.T) {
 	if err := config.Save(path, &cfg); err != nil {
 		t.Fatalf("seed Save: %v", err)
 	}
+	stubSchedBatch(t, nil)
 	err := runServe([]string{flagConfig, path, flagListen, "nothostport"}, &bytes.Buffer{})
 	if err == nil {
 		t.Fatal("expected serve to reject an invalid --listen override")

@@ -268,6 +268,13 @@ sudo remote-mic service uninstall --purge    # also remove config, state, binary
 The installer targets Debian-family systems (Debian, Ubuntu, Raspberry Pi OS)
 and works on any systemd host.
 
+`serve` switches its threads to the `SCHED_BATCH` scheduling policy at startup,
+which needs no privileges (a refusal is logged and serving goes on): a thread
+that wakes no longer preempts the running one, which saves CPU on single core
+boards such as the Pi Zero W. A service started under another policy (realtime
+or idle, for example with `CPUSchedulingPolicy=` in a drop-in or with `chrt`)
+keeps it.
+
 ### Zero-config first start
 
 With no config file, the appliance boots with defaults and no devices, so the
