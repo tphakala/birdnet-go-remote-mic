@@ -89,10 +89,22 @@ func lostFrames(src Source) uint64 {
 // Geometry is a requested capture period geometry. The zero value asks for the
 // library default (20 ms x 4 on Linux); non-zero values are targets the driver
 // may move to the nearest geometry it accepts, so read the granted values back
-// with NegotiatedGeometry.
+// with NegotiatedGeometry. A request may set PeriodFrames and BufferFrames and
+// leave Periods zero: the library then derives the period count from the
+// granted period, with Periods as a floor. BufferFrames is a minimum the driver
+// may shorten, and the open still succeeds with the largest buffer it allows.
+// In a granted geometry, BufferFrames is the buffer the driver allocated.
 type Geometry struct {
 	PeriodFrames int // frames per period
 	Periods      int // periods in the ring buffer
+	BufferFrames int // ring buffer frames; a request asks for at least this many
+}
+
+// RingFrames returns the frames a granted geometry's ring holds: BufferFrames,
+// or PeriodFrames times Periods for a source that reports only those (a fake).
+// It is int64 so a misreported geometry cannot overflow on 32-bit arm.
+func (g Geometry) RingFrames() int64 {
+	return max(int64(g.BufferFrames), int64(g.PeriodFrames)*int64(g.Periods))
 }
 
 // geometryReporter is implemented by a Source that knows the capture period

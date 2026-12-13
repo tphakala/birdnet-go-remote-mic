@@ -613,16 +613,16 @@ type Device struct {
 	// Examples: /garden
 	Path string `json:"path"`
 
-	// PeriodFrames Frames per capture period that the driver granted when the device last opened. Present together with periods, and only for a device that opened with a capture that reports its geometry. The default is about 20 ms of audio; a device that keeps falling short of its sample rate is reopened with a larger period (up to 40 ms), so the value can change when the device reopens. Divide by negotiatedRate for the period length.
+	// PeriodFrames Frames per capture period that the driver granted when the device last opened. Present together with periods, and only for a device that opened with a capture that reports its geometry. The appliance asks for about 20 ms periods; a device that keeps falling short of its sample rate is reopened with 40 ms periods, so the value can change when the device reopens. Divide by negotiatedRate for the period length.
 	//
 	//
 	// Examples: 960
 	PeriodFrames *int `json:"periodFrames,omitempty"`
 
-	// Periods Number of capture periods in the device's capture buffer, as the driver granted when the device last opened: 4 by default, up to 16 after repeated shortfalls. Present together with periodFrames; the buffer holds periodFrames times periods frames.
+	// Periods Number of capture periods in the device's capture buffer, as the driver granted when the device last opened. The appliance asks for a buffer of at least 500 ms, and up to 1 s after repeated shortfalls; a driver that allows less grants fewer periods and the device opens with them. Present together with periodFrames; the buffer holds periodFrames times periods frames.
 	//
 	//
-	// Examples: 4
+	// Examples: 25
 	Periods *int `json:"periods,omitempty"`
 
 	// Rate Requested capture sample rate in Hz (as configured).

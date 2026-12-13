@@ -933,21 +933,23 @@ components:
           description: >
             Frames per capture period that the driver granted when the device
             last opened. Present together with periods, and only for a device
-            that opened with a capture that reports its geometry. The default
-            is about 20 ms of audio; a device that keeps falling short of its
-            sample rate is reopened with a larger period (up to 40 ms), so the
-            value can change when the device reopens. Divide by negotiatedRate
-            for the period length.
+            that opened with a capture that reports its geometry. The appliance
+            asks for about 20 ms periods; a device that keeps falling short of
+            its sample rate is reopened with 40 ms periods, so the value can
+            change when the device reopens. Divide by negotiatedRate for the
+            period length.
           examples: [960]
         periods:
           type: integer
           minimum: 1
           description: >
             Number of capture periods in the device's capture buffer, as the
-            driver granted when the device last opened: 4 by default, up to 16
-            after repeated shortfalls. Present together with periodFrames; the
+            driver granted when the device last opened. The appliance asks for
+            a buffer of at least 500 ms, and up to 1 s after repeated
+            shortfalls; a driver that allows less grants fewer periods and the
+            device opens with them. Present together with periodFrames; the
             buffer holds periodFrames times periods frames.
-          examples: [4]
+          examples: [25]
         clientConnected:
           type: boolean
           description: >

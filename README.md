@@ -129,8 +129,9 @@ The UI is HTTPS only. A plain `http://<host>:8443/` request is redirected to
 certificate warning until the certificate is trusted. Port 80 does not redirect.
 
 A capture overrun (an ALSA xrun) means the capture fell behind the sound card
-and its buffer filled before it was read, so audio was lost on every stream of
-that device; it usually points at a busy host or an unstable USB connection (a
+and its buffer (at least 500 ms where the driver allows it) filled before it
+was read, so audio was lost on every stream of that device; it usually points
+at a busy host or an unstable USB connection (a
 recovered system suspend counts as one too). With notifications on (the
 default), five overruns within five minutes raise a warning notification, which
 clears after five minutes without one. On a `file:` device an overrun means
@@ -687,11 +688,16 @@ For a local end-to-end check without hardware, use the ALSA loopback
   notification clears; only a save that changes the device's capture or
   stream settings clears it as soon as the device opens. A card-index device
   is not retried this way either.
+- Each device captures with a 20 ms period and asks for a buffer of at least
+  500 ms; a driver that allows less grants fewer periods, and the Dashboard
+  shows what it granted. If the driver refuses the 500 ms buffer outright,
+  that open uses the capture library's 80 ms default.
 - A device that keeps falling short of its sample rate (the capture
-  library's shortfall check) is reopened with a progressively larger capture
-  period and buffer, after two shortfalls at each size, up to a 40 ms period
-  and a 640 ms buffer (the default is a 20 ms period and an 80 ms buffer). A
-  warning notification names the size in use, and it adds latency. The
+  library's shortfall check) is reopened with a 40 ms period, then with a
+  40 ms period and a 1 s buffer, after two shortfalls at each size. The
+  shortfall check spans 20 buffers of audio, so each step takes longer to
+  detect with a larger buffer. A warning notification names the size in use,
+  and it adds latency. The
   notification clears as soon as an open lands at the default period, or once a
   run of the device ends after an hour of serving (the next open then uses the
   default again). If a larger size fails to open for a

@@ -22,6 +22,7 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/filesource"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/levels"
+	"github.com/tphakala/birdnet-go-remote-mic/internal/pipeline"
 )
 
 // devMissing is an ALSA id no test host exposes, so a real open fails fast.
@@ -226,7 +227,7 @@ func TestOpenDeviceRuntimeReadsCaptureOverruns(t *testing.T) {
 // grantingCapture is a capture that reports the geometry its "driver" granted,
 // which may differ from the one requested.
 type grantingCapture struct {
-	overrunCapture
+	geomSource
 	granted audio.Geometry
 }
 
@@ -234,9 +235,9 @@ func (c *grantingCapture) NegotiatedGeometry() audio.Geometry { return c.granted
 
 // TestOpenDeviceRetryGeometry pins the ladder's wiring into the capture open,
 // through the appliance's production opener: a step becomes the requested
-// period in frames at the device's rate (step 0 the zero Geometry, the library
-// default), and the runtime records what the driver granted, not what was
-// asked.
+// period and buffer target in frames at the device's rate (geometryFloor the
+// zero Geometry, the library default), and the runtime records what the driver
+// granted, not what was asked.
 func TestOpenDeviceRetryGeometry(t *testing.T) {
 	cases := []struct {
 		name string
@@ -244,9 +245,10 @@ func TestOpenDeviceRetryGeometry(t *testing.T) {
 		step int
 		want audio.Geometry
 	}{
-		{"default", 48000, 0, audio.Geometry{}},
-		{"step 2 at 48 kHz", 48000, 2, audio.Geometry{PeriodFrames: 1920, Periods: 8}},
-		{"step 3 at 44.1 kHz", 44100, 3, audio.Geometry{PeriodFrames: 1764, Periods: 16}},
+		{"default", 48000, 0, audio.Geometry{PeriodFrames: 960, BufferFrames: 24000}},
+		{"step 1 at 48 kHz", 48000, 1, audio.Geometry{PeriodFrames: 1920, BufferFrames: 24000}},
+		{"step 2 at 44.1 kHz", 44100, 2, audio.Geometry{PeriodFrames: 1764, BufferFrames: 44100}},
+		{"floor", 48000, geometryFloor, audio.Geometry{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,7 +257,7 @@ func TestOpenDeviceRetryGeometry(t *testing.T) {
 			var asked audio.Geometry
 			defer swapOpenCaptureAt(func(_ *config.Device, _ int, geo audio.Geometry) (audio.Source, capture.Format, error) {
 				asked = geo
-				return &grantingCapture{granted: granted}, capture.FormatS16LE, nil
+				return &grantingCapture{geomSource{tc.rate, 1}, granted}, capture.FormatS16LE, nil
 			})()
 			dev := &config.Device{Name: "g", Device: devMissing, Rate: tc.rate, Format: testFmtS16, Streams: []config.Stream{{Path: "/g", Mode: config.ModePCM, Channels: []int{1}}}}
 			rt, err := newAppliance(t.Context(), nil, nil, nil, nil, nil).open(dev, tc.step, levels.NewHub())
@@ -279,6 +281,55 @@ type geomSource struct{ rate, channels int }
 func (g geomSource) Negotiated() (rate, channels int) { return g.rate, g.channels }
 func (g geomSource) Read() (audio.Period, error)      { return audio.Period{}, io.EOF }
 func (g geomSource) Close() error                     { return nil }
+
+// TestBuildRuntimeSizesQueuesFromGrantedRing pins that each stream's subscriber
+// queue holds the frames its stage makes from a full fan-out queue, which is
+// sized from the ring the driver granted: a capture that resumes after a stall
+// delivers that backlog at once, and a playing client must not drop it.
+func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
+	cases := []struct {
+		name      string
+		rate, ch  int
+		mode      config.Mode
+		granted   audio.Geometry
+		wantQueue int
+	}{
+		{"48 kHz opus mono", 48000, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 64},
+		{"384 kHz pcm 8 ch", 384000, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 264},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer swapOpenCaptureAt(func(*config.Device, int, audio.Geometry) (audio.Source, capture.Format, error) {
+				return &grantingCapture{geomSource{tc.rate, tc.ch}, tc.granted}, capture.FormatS16LE, nil
+			})()
+			chans := make([]int, tc.ch)
+			for i := range chans {
+				chans[i] = i + 1
+			}
+			dev := &config.Device{Name: "q", Device: devMissing, Rate: tc.rate, Format: testFmtS16,
+				Streams: []config.Stream{{Path: "/q", Mode: tc.mode, Channels: chans}}}
+			rt, err := openDevice(dev, tc.ch, audio.Geometry{}, levels.NewHub())
+			if err != nil {
+				t.Fatalf("openDevice: %v", err)
+			}
+			defer func() { _ = rt.fanout.Close() }()
+			feed := rt.streams[0].frames
+			sub, err := feed.Subscribe()
+			if err != nil {
+				t.Fatalf("Subscribe: %v", err)
+			}
+			defer sub.Close()
+			for i := range tc.wantQueue {
+				if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 0 {
+					t.Fatalf("Push %d dropped, want the queue to hold %d frames", i, tc.wantQueue)
+				}
+			}
+			if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 1 {
+				t.Errorf("Push %d dropped %d, want 1 (the queue holds %d frames)", tc.wantQueue, n, tc.wantQueue)
+			}
+		})
+	}
+}
 
 // TestOpenRuntimeOpensFileSourceOnce pins the appliance's file dispatch
 // through its production opener: a file id never reaches the ALSA seams, is

@@ -150,10 +150,10 @@ func TestOpenCaptureAtReturnsNegotiatedFormatAndGeometry(t *testing.T) {
 	// OpenCaptureAt returns it alongside the source. A native-S16 device reports
 	// s16; a device that only opens in a wider format (here S24_3LE, the Apogee
 	// HypeMiC case from #76) reports that wider format even though the stream is
-	// downconverted to S16LE. The requested period geometry must reach every
-	// format attempt, and the granted geometry is readable from the source
-	// (plain and converting alike).
-	geo := Geometry{PeriodFrames: 1920, Periods: 8}
+	// downconverted to S16LE. The requested period geometry and buffer target
+	// must reach every format attempt, and the granted geometry is readable from
+	// the source (plain and converting alike).
+	geo := Geometry{PeriodFrames: 1920, Periods: 8, BufferFrames: 24000}
 	cases := []struct {
 		name       string
 		openFormat capture.Format
@@ -168,13 +168,14 @@ func TestOpenCaptureAtReturnsNegotiatedFormatAndGeometry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prev := openStream
 			openStream = func(cfg capture.Config) (captureStream, error) {
-				if cfg.PeriodFrames != geo.PeriodFrames || cfg.Periods != geo.Periods {
-					t.Errorf("format %v opened with geometry %d x %d, want %d x %d", cfg.Format, cfg.PeriodFrames, cfg.Periods, geo.PeriodFrames, geo.Periods)
+				if cfg.PeriodFrames != geo.PeriodFrames || cfg.Periods != geo.Periods || cfg.BufferFrames != geo.BufferFrames {
+					t.Errorf("format %v opened with geometry %d x %d (buffer %d), want %d x %d (buffer %d)", cfg.Format,
+						cfg.PeriodFrames, cfg.Periods, cfg.BufferFrames, geo.PeriodFrames, geo.Periods, geo.BufferFrames)
 				}
 				if cfg.Format != tc.openFormat {
 					return nil, &capture.BadFormatError{Channels: cfg.Channels, Format: cfg.Format}
 				}
-				return &stubStream{neg: capture.Config{Rate: 48000, Channels: 1, PeriodFrames: geo.PeriodFrames, Periods: geo.Periods}}, nil
+				return &stubStream{neg: capture.Config{Rate: 48000, Channels: 1, PeriodFrames: geo.PeriodFrames, Periods: geo.Periods, BufferFrames: geo.BufferFrames}}, nil
 			}
 			defer func() { openStream = prev }()
 
@@ -682,10 +683,11 @@ func TestOpenCaptureAtOpensAtGivenCount(t *testing.T) {
 	prev := openStream
 	openStream = func(cfg capture.Config) (captureStream, error) {
 		got = cfg.Channels
-		// The zero Geometry must stay "library default": step 0 of the capture
-		// geometry ladder is byte for byte today's open.
-		if cfg.PeriodFrames != 0 || cfg.Periods != 0 {
-			t.Errorf("zero Geometry sent PeriodFrames=%d Periods=%d, want both 0", cfg.PeriodFrames, cfg.Periods)
+		// The zero Geometry stays the library default: the channel probe and the
+		// appliance's floor after a refused buffer use it, so no buffer target may
+		// be injected here.
+		if cfg.PeriodFrames != 0 || cfg.Periods != 0 || cfg.BufferFrames != 0 {
+			t.Errorf("zero Geometry sent PeriodFrames=%d Periods=%d BufferFrames=%d, want all 0", cfg.PeriodFrames, cfg.Periods, cfg.BufferFrames)
 		}
 		return &stubStream{neg: capture.Config{Rate: 48000, Channels: cfg.Channels, PeriodFrames: 960}}, nil
 	}
@@ -806,7 +808,7 @@ func TestCaptureLostFramesLeaveGapInStreamPosition(t *testing.T) {
 			if got != format {
 				t.Fatalf("negotiated format = %v, want %v", got, format)
 			}
-			f, cons := NewFanout(NewMeteredSource(src, &countObserver{}), "dev", always(new(atomic.Uint64)))
+			f, cons := NewFanout(NewMeteredSource(src, &countObserver{}), "dev", fanoutBuffer, always(new(atomic.Uint64)))
 			sel := NewSelectingSource(cons[0], 2, []int{2})
 			// Four periods fit the fan-out queue, so Run queues them all and
 			// closes the feed on EOF.

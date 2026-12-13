@@ -93,6 +93,7 @@ func openNegotiate(device string, rate, channels int, geo Geometry) (captureStre
 			Format:       f,
 			PeriodFrames: geo.PeriodFrames,
 			Periods:      geo.Periods,
+			BufferFrames: geo.BufferFrames,
 		})
 		if err == nil {
 			return s, f, nil
@@ -202,9 +203,10 @@ func OpenCapture(dev *config.Device) (Source, error) {
 // honest-rate policy: go-audio-capture already fails a rate it cannot deliver
 // exactly, and OpenCaptureAt double-checks the negotiated rate matches the
 // request. The caller's read goroutine should runtime.LockOSThread so the capture
-// loop is not descheduled mid-period. geo is the requested period geometry; the
-// zero Geometry leaves it to the library default, and NegotiatedGeometry reports
-// what the driver granted.
+// loop is not descheduled mid-period. geo is the requested period geometry and
+// buffer target; the zero Geometry leaves both to the library default, and
+// NegotiatedGeometry reports what the driver granted (a buffer target may be
+// granted short).
 func OpenCaptureAt(dev *config.Device, openCh int, geo Geometry) (Source, capture.Format, error) {
 	// dev.Format is the stream OUTPUT format; guard it (S16-only) before touching
 	// hardware. The capture format is negotiated separately below.
@@ -355,7 +357,7 @@ func (c *captureSource) NegotiatedGeometry() Geometry { return streamGeometry(c.
 // streamGeometry reads the granted period geometry from a stream.
 func streamGeometry(s captureStream) Geometry {
 	n := s.Negotiated()
-	return Geometry{PeriodFrames: n.PeriodFrames, Periods: n.Periods}
+	return Geometry{PeriodFrames: n.PeriodFrames, Periods: n.Periods, BufferFrames: n.BufferFrames}
 }
 
 // convertingSource wraps a wider-than-S16 capture stream (S32LE, or the 24-bit

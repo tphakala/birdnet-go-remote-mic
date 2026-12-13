@@ -126,6 +126,34 @@ func framesDur(frames, rate int) time.Duration {
 	return time.Duration(frames) * time.Second / time.Duration(rate)
 }
 
+// pcmPayloadBytes is the most bytes the PCM stage puts in one L16 payload at
+// rate and ch: 20 ms of audio, capped at maxL16Payload, and at least one frame.
+// The packetizer rounds it down to whole frames.
+func pcmPayloadBytes(rate, ch int) int {
+	frameBytes := 2 * ch
+	return max(min((rate/50)*frameBytes, maxL16Payload), frameBytes) // 20 ms
+}
+
+// BurstFrames returns the most Frames the stage for s emits from periods
+// consecutive capture periods of periodFrames frames each, at rate with
+// channels selected. A subscriber queue that holds this many frames takes a
+// capture backlog of that many periods without a drop. Non-positive inputs
+// give zero.
+func BurstFrames(s *config.Stream, rate, channels, periodFrames, periods int) int {
+	if rate <= 0 || channels <= 0 || periodFrames <= 0 || periods <= 0 {
+		return 0
+	}
+	n, pf := int64(periods), int64(periodFrames)
+	if s.Mode == config.ModeOpus {
+		// The stage carries samples across periods into whole 960-sample frames,
+		// so the worst carry adds at most one frame to the burst's own count.
+		return int((n*pf + opusFrameSamples - 1) / opusFrameSamples)
+	}
+	// The PCM stage splits each period on its own, into payloads of whole frames.
+	p := int64(pcmPayloadBytes(rate, channels) / (2 * channels))
+	return int(n * ((pf + p - 1) / p))
+}
+
 type pcmStage struct{}
 
 // NewPCM returns an L16 passthrough stage that byte-swaps little-endian capture
@@ -136,8 +164,7 @@ func NewPCM() Stage { return pcmStage{} }
 func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 	rate, ch := src.Negotiated()
 	frameBytes := 2 * ch
-	maxBytes := max(min((rate/50)*frameBytes, maxL16Payload), frameBytes) // 20 ms
-	pk := &l16.Packetizer{Channels: ch, MaxBytes: maxBytes}
+	pk := &l16.Packetizer{Channels: ch, MaxBytes: pcmPayloadBytes(rate, ch)}
 
 	for {
 		period, err := src.Read()

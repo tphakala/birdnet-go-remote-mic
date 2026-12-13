@@ -79,6 +79,51 @@ func TestPCMStagePayloadCap(t *testing.T) {
 	}
 }
 
+// TestBurstFrames runs each burst through the real stage and checks that
+// BurstFrames predicts the frames it emits, so the subscriber queues sized from
+// it cannot drift from what the stages do.
+func TestBurstFrames(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                         string
+		mode                         config.Mode
+		rate, ch, periodFrames, nper int
+		want                         int
+	}{
+		{"pcm remainder splits per period", config.ModePCM, 48000, 1, 1024, 3, 6},
+		{"pcm at the l16 payload cap", config.ModePCM, 384000, 8, 7680, 2, 16},
+		{"opus accumulates short periods", config.ModeOpus, 48000, 1, 240, 132, 33},
+		{"opus frames straddle period boundaries", config.ModeOpus, 48000, 1, 1024, 15, 16},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := config.Stream{Mode: tc.mode}
+			periods := make([][]byte, tc.nper)
+			for i := range periods {
+				periods[i] = make([]byte, tc.periodFrames*tc.ch*2)
+			}
+			stage := pipeline.NewPCM()
+			if tc.mode == config.ModeOpus {
+				stage = pipeline.NewOpus(s.Opus)
+			}
+			emitted := 0
+			if err := stage.Run(audio.NewFakeSource(tc.rate, tc.ch, periods), nil, func(pipeline.Frame) error {
+				emitted++
+				return nil
+			}); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if emitted != tc.want {
+				t.Fatalf("stage emitted %d frames, want %d (fix the table first)", emitted, tc.want)
+			}
+			if got := pipeline.BurstFrames(&s, tc.rate, tc.ch, tc.periodFrames, tc.nper); got != tc.want {
+				t.Errorf("BurstFrames = %d, want %d (what the stage emitted)", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpusStageFraming(t *testing.T) {
 	t.Parallel()
 	const rate, ch = 48000, 1

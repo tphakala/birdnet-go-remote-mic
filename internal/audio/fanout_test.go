@@ -38,7 +38,7 @@ func TestFanoutDeliversEveryPeriodToEveryConsumer(t *testing.T) {
 	periods := [][]byte{{1, 0}, {2, 0}, {3, 0}}
 	src := NewFakeSource(48000, 1, periods)
 	drops := []*atomic.Uint64{{}, {}, {}}
-	f, cons := NewFanout(src, "dev", always(drops...))
+	f, cons := NewFanout(src, "dev", fanoutBuffer, always(drops...))
 	if len(cons) != 3 {
 		t.Fatalf("consumers = %d, want 3", len(cons))
 	}
@@ -67,16 +67,19 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 	// A consumer that never reads fills its bounded queue and then drops the rest.
 	// The point is that Run must NOT block on it (a blocking send would deadlock,
 	// stalling every sibling and the capture): Run completing within the timeout is
-	// the proof that a slow stream cannot stall the shared reader.
+	// the proof that a slow stream cannot stall the shared reader. The queue is
+	// sized for a granted 500 ms ring (20 ms x 25), so the whole ring plus the
+	// smoothing slack, read back to back after a stall, is queued without a drop.
 	const extra = 20
-	n := fanoutBuffer + extra
+	depth := FanoutDepth(Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 48000)
+	n := depth + extra
 	periods := make([][]byte, n)
 	for i := range periods {
 		periods[i] = []byte{byte(i), 0}
 	}
 	src := NewFakeSource(48000, 1, periods)
 	var dropped atomic.Uint64
-	f, _ := NewFanout(src, "dev", always(&dropped))
+	f, _ := NewFanout(src, "dev", depth, always(&dropped))
 
 	done := make(chan error, 1)
 	go func() { done <- f.Run() }()
@@ -89,7 +92,27 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 		t.Fatal("Run blocked on a full consumer queue (send was not non-blocking)")
 	}
 	if got := dropped.Load(); got != extra {
-		t.Errorf("dropped = %d, want %d (queue holds %d, the rest drop)", got, extra, fanoutBuffer)
+		t.Errorf("dropped = %d, want %d (queue holds %d, the rest drop)", got, extra, depth)
+	}
+}
+
+func TestFanoutDepth(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		g    Geometry
+		rate int
+		want int
+	}{
+		{"unknown geometry keeps the minimum", Geometry{}, 48000, fanoutBuffer},
+		{"500 ms ring of 20 ms periods plus 160 ms slack", Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 48000, 33},
+		{"short grant of 40 ms periods", Geometry{PeriodFrames: 1920, Periods: 13}, 48000, 17},
+		{"misreported huge ring is capped at 2 s", Geometry{PeriodFrames: 960, Periods: 1000}, 48000, 100},
+	}
+	for _, tc := range cases {
+		if got := FanoutDepth(tc.g, tc.rate); got != tc.want {
+			t.Errorf("%s: FanoutDepth(%+v, %d) = %d, want %d", tc.name, tc.g, tc.rate, got, tc.want)
+		}
 	}
 }
 
@@ -114,7 +137,7 @@ func (b *blockingSource) Close() error {
 func TestFanoutCloseUnblocksConsumers(t *testing.T) {
 	src := &blockingSource{rate: 48000, ch: 1, release: make(chan struct{})}
 	var dropped atomic.Uint64
-	f, cons := NewFanout(src, "dev", always(&dropped))
+	f, cons := NewFanout(src, "dev", fanoutBuffer, always(&dropped))
 
 	runErr := make(chan error, 1)
 	go func() { runErr <- f.Run() }()
@@ -169,7 +192,7 @@ func (m *mutatingSource) Close() error { return nil }
 func TestFanoutCopiesReusedBuffer(t *testing.T) {
 	src := &mutatingSource{buf: make([]byte, 2), vals: []byte{1, 2, 3, 4, 5}}
 	var dropped atomic.Uint64
-	f, cons := NewFanout(src, "dev", always(&dropped))
+	f, cons := NewFanout(src, "dev", fanoutBuffer, always(&dropped))
 	// Five periods fit the buffer, so Run queues all five (each a fresh copy of the
 	// reused backing) and then closes the feed on EOF.
 	if err := f.Run(); err != nil {
@@ -208,7 +231,7 @@ func TestFanoutRunPropagatesNonEOFError(t *testing.T) {
 	// a crashed capture.
 	wantErr := errors.New("alsa: read failed")
 	src := &errSource{rate: 48000, ch: 1, err: wantErr}
-	f, _ := NewFanout(src, "dev", always(new(atomic.Uint64)))
+	f, _ := NewFanout(src, "dev", fanoutBuffer, always(new(atomic.Uint64)))
 	if err := f.Run(); !errors.Is(err, wantErr) {
 		t.Fatalf("Run() = %v, want %v", err, wantErr)
 	}
@@ -226,7 +249,7 @@ func TestFanoutMetersEachPeriodOnce(t *testing.T) {
 	// The fan-out reads a metered source, so the meter sees every period exactly
 	// once no matter how many consumers the period fans out to.
 	metered := NewMeteredSource(NewFakeSource(48000, 1, periods), &obs)
-	f, cons := NewFanout(metered, "dev", always(new(atomic.Uint64), new(atomic.Uint64)))
+	f, cons := NewFanout(metered, "dev", fanoutBuffer, always(new(atomic.Uint64), new(atomic.Uint64)))
 	results := make(chan []byte, len(cons))
 	for _, c := range cons {
 		go func(c Source) { results <- drainAll(c) }(c)
@@ -262,7 +285,7 @@ func TestFanoutTagsSessionAndCaptureTime(t *testing.T) {
 	// with no gate gets an untagged session.
 	var session atomic.Uint64
 	session.Store(3)
-	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev", []FanoutStream{
+	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev", fanoutBuffer, []FanoutStream{
 		{Dropped: new(atomic.Uint64), Gate: func() (bool, uint64) { return true, session.Load() }},
 		{Dropped: new(atomic.Uint64), Gate: gateOf(true, 9)},
 		{Dropped: new(atomic.Uint64)},
@@ -297,7 +320,7 @@ func TestFanoutKeepsUpstreamCaptureTime(t *testing.T) {
 	// An upstream that stamped its period knows the capture time better than
 	// the fan-out's read, so the stamp survives; an unstamped period is
 	// stamped by the fan-out.
-	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev", always(new(atomic.Uint64)))
+	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev", fanoutBuffer, always(new(atomic.Uint64)))
 	stamped := time.Unix(1700000000, 0)
 	f.distribute(Period{Buf: []byte{1, 0}, Frames: 1, Captured: stamped})
 	before := time.Now()
@@ -329,7 +352,7 @@ func TestFanoutIdleConsumerGetsNothing(t *testing.T) {
 		{Dropped: new(atomic.Uint64), Gate: gateOf(true, 1)},
 		{Dropped: new(atomic.Uint64), Gate: gateOf(false, 1)},
 	}
-	f, cons := NewFanout(src, "dev", streams)
+	f, cons := NewFanout(src, "dev", fanoutBuffer, streams)
 	if err := f.Run(); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -347,7 +370,7 @@ func TestFanoutIdleConsumerNeverDrops(t *testing.T) {
 	// to queue anything for it, the queue would fill and count drops that feed
 	// the host monitor's drop alert for a stream nobody plays.
 	dropped := new(atomic.Uint64)
-	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev",
+	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev", fanoutBuffer,
 		[]FanoutStream{{Dropped: dropped, Gate: gateOf(false, 1)}})
 	p := Period{Buf: []byte{7, 0}, Frames: 1}
 	for range 3 * fanoutBuffer {
@@ -368,7 +391,7 @@ func TestFanoutFollowsActiveFlag(t *testing.T) {
 	// nothing.
 	var active atomic.Bool
 	gate := func() (bool, uint64) { return active.Load(), 1 }
-	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev",
+	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev", fanoutBuffer,
 		[]FanoutStream{{Dropped: new(atomic.Uint64), Gate: gate}})
 	p := Period{Buf: []byte{7, 0}, Frames: 1}
 	f.distribute(p)
@@ -404,7 +427,7 @@ func TestFanoutStampsStreamPosition(t *testing.T) {
 	gate := func() (bool, uint64) { return open.Load(), 1 }
 	// Frames lost before the fan-out was built are not this fan-out's loss.
 	src := &lossySource{Source: NewFakeSource(48000, 1, nil), lost: 50}
-	f, cons := NewFanout(src, "dev", []FanoutStream{
+	f, cons := NewFanout(src, "dev", fanoutBuffer, []FanoutStream{
 		{Dropped: new(atomic.Uint64), Gate: gate},
 		{Dropped: new(atomic.Uint64), Gate: gate},
 	})
@@ -490,7 +513,7 @@ func TestFanoutDistributeAllocs(t *testing.T) {
 			// Through the production forwarding hop, with a loss on every
 			// period, so the lost-frame path is measured too.
 			src := &lossySource{Source: NewFakeSource(48000, 2, nil)}
-			f, cons := NewFanout(NewMeteredSource(src, &countObserver{}), "dev", streams)
+			f, cons := NewFanout(NewMeteredSource(src, &countObserver{}), "dev", fanoutBuffer, streams)
 			p := Period{Buf: make([]byte, 4096), Frames: 1024}
 			got := testing.AllocsPerRun(100, func() {
 				src.lost++
@@ -520,7 +543,7 @@ func BenchmarkFanoutDistribute(b *testing.B) {
 		}
 		b.Run(name, func(b *testing.B) {
 			on := gateOf(active, 1)
-			f, cons := NewFanout(NewFakeSource(384000, 2, nil), "dev", []FanoutStream{
+			f, cons := NewFanout(NewFakeSource(384000, 2, nil), "dev", fanoutBuffer, []FanoutStream{
 				{Dropped: new(atomic.Uint64), Gate: on},
 				{Dropped: new(atomic.Uint64), Gate: on},
 			})
