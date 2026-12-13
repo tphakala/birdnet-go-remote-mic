@@ -21,6 +21,12 @@ type captureStream interface {
 	// Xruns is the count of overruns (and suspends) the stream recovered from
 	// inside Read.
 	Xruns() uint64
+	// LostFrames is the cumulative count of frames lost (never delivered) while
+	// Read recovered from an overrun, a suspend or a restarted stall. It rises
+	// before the recovering Read returns, so its rise across a Read is the loss
+	// just before that Read's first frame. It is an estimate (see
+	// capture.Stream.LostFrames).
+	LostFrames() uint64
 }
 
 // openStream is a package var so tests can inject a fake capture layer.
@@ -342,6 +348,8 @@ func (c *captureSource) Close() error { return c.s.Close() }
 
 func (c *captureSource) Overruns() uint64 { return c.s.Xruns() }
 
+func (c *captureSource) LostFrames() uint64 { return c.s.LostFrames() }
+
 func (c *captureSource) NegotiatedGeometry() Geometry { return streamGeometry(c.s) }
 
 // streamGeometry reads the granted period geometry from a stream.
@@ -399,5 +407,7 @@ func (c *convertingSource) Read() (Period, error) {
 func (c *convertingSource) Close() error { return c.s.Close() }
 
 func (c *convertingSource) Overruns() uint64 { return c.s.Xruns() }
+
+func (c *convertingSource) LostFrames() uint64 { return c.s.LostFrames() }
 
 func (c *convertingSource) NegotiatedGeometry() Geometry { return streamGeometry(c.s) }

@@ -27,8 +27,8 @@ type Frame struct {
 	// Pos is the stream position (audio.Period.Pos) of the payload's first
 	// sample, in RTP ticks (frames at the capture rate, which is the RTP clock in
 	// both modes). The writer derives the RTP timestamp from it, so audio lost
-	// upstream or in a subscriber's queue leaves a timestamp gap of exactly its
-	// length.
+	// upstream or in a subscriber's queue leaves a timestamp gap of its length,
+	// which for audio a capture overrun lost is the capture's estimate.
 	Pos uint64
 	// Captured is the wall clock when this payload's first sample was captured,
 	// back-dated from its period's stamp (which marks the period's end) by
@@ -67,9 +67,9 @@ type Frame struct {
 // Opus frame that spans periods takes the stamp of the period holding its first
 // sample.
 // Every frame also carries the stream position of its first sample
-// (audio.Period.Pos), so audio the fan-out dropped before this stage shows as a
-// gap in Pos; an Opus frame never spans such a gap, and the partial frame
-// before it is discarded.
+// (audio.Period.Pos), so audio lost before this stage (a period the fan-out
+// dropped, or audio a capture overrun lost) shows as a gap in Pos; an Opus
+// frame never spans such a gap, and the partial frame before it is discarded.
 // A nil gate means always active: every period is encoded, in the session it
 // carries (zero for an untagged one), so an ungated stage drops no period.
 type Stage interface {
@@ -257,9 +257,10 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 			acc = acc[:0]
 			session = s
 		} else if len(acc) > 0 && period.Pos != nextPos {
-			// The fan-out dropped audio inside this frame. Discard the partial rather
-			// than splice it to audio captured after the gap; keep the encoder, since
-			// the decoder still holds the last frame it produced.
+			// Audio was lost inside this frame (a period the fan-out dropped or a
+			// capture overrun). Discard the partial rather than splice it to audio
+			// captured after the gap; keep the encoder, since the decoder still holds
+			// the last frame it produced.
 			acc = acc[:0]
 		}
 		nextPos = period.Pos + uint64(len(period.Buf)/2/ch)

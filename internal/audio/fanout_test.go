@@ -384,25 +384,42 @@ func TestFanoutFollowsActiveFlag(t *testing.T) {
 	}
 }
 
+// lossySource is a Source whose lost-frame count a test raises, as a capture
+// stream raises it inside the Read that recovered.
+type lossySource struct {
+	Source
+	lost uint64
+}
+
+func (l *lossySource) LostFrames() uint64 { return l.lost }
+
 // TestFanoutStampsStreamPosition pins that a period's Pos is the number of
 // frames of every upstream period before it, whether those were sent to a
 // consumer, skipped because the stream was idle, or dropped for a full queue,
-// and that two consumers see the same Pos for the same period.
+// plus the frames the source reported lost before each period, and that two
+// consumers see the same Pos for the same period.
 func TestFanoutStampsStreamPosition(t *testing.T) {
 	t.Parallel()
 	var open atomic.Bool
 	gate := func() (bool, uint64) { return open.Load(), 1 }
-	f, cons := NewFanout(NewFakeSource(48000, 1, nil), "dev", []FanoutStream{
+	// Frames lost before the fan-out was built are not this fan-out's loss.
+	src := &lossySource{Source: NewFakeSource(48000, 1, nil), lost: 50}
+	f, cons := NewFanout(src, "dev", []FanoutStream{
 		{Dropped: new(atomic.Uint64), Gate: gate},
 		{Dropped: new(atomic.Uint64), Gate: gate},
 	})
-	// Uneven sizes, so a counter of periods instead of frames shows.
+	// Uneven sizes, so a counter of periods instead of frames shows; the losses
+	// below are not multiples of them either.
 	sizes := []int{3, 5, 2}
 	var next uint64 // expected Pos of the next upstream period
 	var count int   // upstream periods fed so far
-	feed := func() uint64 {
+	// feed distributes one period, with lost frames reported lost just before it
+	// (raised inside the Read that returned it).
+	feed := func(lost uint64) uint64 {
 		n := sizes[count%len(sizes)]
 		count++
+		src.lost += lost
+		next += lost
 		pos := next
 		f.distribute(Period{Buf: make([]byte, n*2), Frames: n})
 		next += uint64(n)
@@ -417,16 +434,20 @@ func TestFanoutStampsStreamPosition(t *testing.T) {
 		return p
 	}
 
-	// Gate closed: nothing is sent, but the stretch still counts.
-	for range 4 {
-		feed()
+	// Gate closed: nothing is sent, but the stretch still counts, and so does
+	// a loss before the very first period.
+	feed(7)
+	for range 3 {
+		feed(0)
 	}
 	open.Store(true)
 
 	// Consumer 0 keeps up; consumer 1 is not read until its queue has overflowed.
+	// One loss lands on a period consumer 0 reads, one inside consumer 1's drops.
+	losses := map[int]uint64{2: 11, fanoutBuffer + 1: 13}
 	pos0 := make([]uint64, 0, fanoutBuffer+3)
-	for range fanoutBuffer + 3 {
-		want := feed()
+	for i := range fanoutBuffer + 3 {
+		want := feed(losses[i])
 		if got := read(cons[0]); got.Pos != want {
 			t.Errorf("consumer 0: got Pos %d, want %d", got.Pos, want)
 		}
@@ -438,8 +459,9 @@ func TestFanoutStampsStreamPosition(t *testing.T) {
 		}
 	}
 
-	// The three periods consumer 1 dropped still advanced the counter.
-	want := feed()
+	// The three periods consumer 1 dropped, and the loss among them, still
+	// advanced the counter.
+	want := feed(0)
 	for i, c := range cons {
 		if got := read(c); got.Pos != want {
 			t.Errorf("consumer %d after the drops: got Pos %d, want %d", i, got.Pos, want)
@@ -465,9 +487,13 @@ func TestFanoutDistributeAllocs(t *testing.T) {
 			for i, a := range tt.active {
 				streams[i] = FanoutStream{Dropped: new(atomic.Uint64), Gate: gateOf(a, 1)}
 			}
-			f, cons := NewFanout(NewFakeSource(48000, 2, nil), "dev", streams)
+			// Through the production forwarding hop, with a loss on every
+			// period, so the lost-frame path is measured too.
+			src := &lossySource{Source: NewFakeSource(48000, 2, nil)}
+			f, cons := NewFanout(NewMeteredSource(src, &countObserver{}), "dev", streams)
 			p := Period{Buf: make([]byte, 4096), Frames: 1024}
 			got := testing.AllocsPerRun(100, func() {
+				src.lost++
 				f.distribute(p)
 				// Only an active consumer is sent a period; reading an idle one
 				// would block.

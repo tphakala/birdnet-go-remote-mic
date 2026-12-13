@@ -32,3 +32,5 @@ func (m *meteredSource) Read() (Period, error) {
 func (m *meteredSource) Close() error { return m.inner.Close() }
 
 func (m *meteredSource) Overruns() uint64 { return Overruns(m.inner) }
+
+func (m *meteredSource) LostFrames() uint64 { return lostFrames(m.inner) }

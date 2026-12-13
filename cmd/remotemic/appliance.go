@@ -563,8 +563,10 @@ func (a *appliance) pump(rt *deviceRuntime) {
 // present hardware, or more than one device, is refused rather than opened: the
 // id never falls back to whatever card holds an index, so a stream never serves
 // the wrong microphone. A card-index id whose resolution failed for another
-// reason (the host exposes no /proc/asound listing, as in some containers) is
-// still opened, since the open itself addresses the card directly.
+// reason (the host hides its /proc/asound listing but has a capture node in
+// /dev/snd, as Docker does by default) is still opened, since the open itself
+// addresses the card directly. On a host with neither, enumeration returns an
+// empty list and the id is refused like any id naming no present hardware.
 // restartHint says, in a down notification, how the device comes back: a
 // card-index id waits for a config save (it is never restarted unattended),
 // anything else is retried by the backoff. The open-failure, resolve-failure
@@ -618,7 +620,7 @@ func (a *appliance) resolveRefused(dev *config.Device) bool {
 	// malformed is more useful than a generic open failure mislabelled as a
 	// card index. A card index whose enumeration merely failed resolves to a
 	// wrapped ErrDeviceGone, not *BadDeviceError, so it still falls through to
-	// the container-fallback open.
+	// the container-fallback open (see openAndStart).
 	return !config.IsCardIndexID(dev.Device) || nf || amb || bad
 }
 

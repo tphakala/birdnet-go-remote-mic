@@ -10,7 +10,7 @@ require (
 	github.com/brutella/dnssd v1.2.14
 	github.com/oapi-codegen/runtime v1.10.0
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
-	github.com/tphakala/go-audio-capture v0.8.0
+	github.com/tphakala/go-audio-capture v0.9.0
 	github.com/tphakala/go-audio-stream v0.6.0
 	github.com/tphakala/go-flac v1.5.0
 	github.com/tphakala/go-opus v1.4.0
