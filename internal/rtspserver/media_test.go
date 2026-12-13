@@ -528,8 +528,9 @@ func (p pacedSource) Read() (audio.Period, error) {
 // a running stream decodes it from its first packet, and the join leaves the
 // play session (and so the shared encoder) alone.
 func TestOpusLateJoinerDecodesWithoutResettingTheEncoder(t *testing.T) {
-	// One 60 ms mono Opus packet per period.
-	const rate, periodFrames, periods = 48000, 2880, 600
+	// Three periods fold into each 60 ms mono Opus packet: 200 packets over
+	// about 1.2 s of pacing.
+	const rate, periodFrames, periods = 48000, 960, 600
 	base, _ := sineSource(periods, periodFrames, rate)
 	src := pacedSource{Source: base, every: 2 * time.Millisecond}
 

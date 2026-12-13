@@ -966,8 +966,7 @@ func TestStageRunAllocsPerPeriod(t *testing.T) {
 		{pipeline.CodecName(config.ModeOpus) + " mono", pipeline.NewOpus(config.Opus{Bitrate: 64000}), 1, 1440},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ch := tc.ch
-			buf := tonePCM(tc.frames, ch)
+			buf := tonePCM(tc.frames, tc.ch)
 			base := time.Unix(1700000000, 0)
 			mk := func(n int) []audio.Period {
 				out := make([]audio.Period, n)
@@ -978,7 +977,7 @@ func TestStageRunAllocsPerPeriod(t *testing.T) {
 			}
 			run := func(periods []audio.Period) float64 {
 				return testing.AllocsPerRun(10, func() {
-					if err := tc.stage.Run(audio.NewPeriodSource(rate, ch, periods), gate, emit); err != nil {
+					if err := tc.stage.Run(audio.NewPeriodSource(rate, tc.ch, periods), gate, emit); err != nil {
 						t.Fatalf("Run: %v", err)
 					}
 				})

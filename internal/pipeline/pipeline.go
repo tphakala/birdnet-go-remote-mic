@@ -286,8 +286,8 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 	// count. The writer takes the timestamp from Frame.Pos, so it moves by
 	// packetSamples per packet only when no audio was lost.
 	packetSamples := opusPacketSamples(ch)
-	frameSamples := packetSamples * ch    // interleaved int16 per packet
-	acc := make([]int16, 0, frameSamples) // reused accumulator
+	accLen := packetSamples * ch    // interleaved int16 per packet
+	acc := make([]int16, 0, accLen) // reused accumulator
 	// A 60 ms packet is at most three 1275-byte Opus frames plus a few header
 	// bytes, under 4000 at the 510 kbps bitrate cap. Keep the buffer at or below
 	// 7656 bytes: go-opus reuses its multiframe scratch buffer only up to that
@@ -341,7 +341,7 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 				frameStart = captured.Add(-framesDur(len(pcm)/2/ch, rate))
 				framePos = period.Pos + uint64((len(period.Buf)-len(pcm))/2/ch)
 			}
-			take := min(frameSamples-len(acc), len(pcm)/2)
+			take := min(accLen-len(acc), len(pcm)/2)
 			start := len(acc)
 			acc = acc[:start+take]
 			dst := acc[start:]
@@ -349,7 +349,7 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 				dst[i] = int16(binary.LittleEndian.Uint16(pcm[i*2:]))
 			}
 			pcm = pcm[take*2:]
-			if len(acc) < frameSamples {
+			if len(acc) < accLen {
 				break
 			}
 			n, eerr := enc.Encode(acc, encBuf)
