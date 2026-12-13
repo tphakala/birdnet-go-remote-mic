@@ -726,13 +726,12 @@ func (a *appliance) openAndStart(dev *config.Device) *deviceRuntime {
 	if refusedAt >= 0 {
 		a.geometryRefuse(dev.Name, refusedAt)
 	}
-	// An open that fails at step 0 never makes a device less available than a
-	// 20 ms period did: any failure that is not busy, gone or permanent retries
-	// with a 20 ms period and the same buffer target, and a driver that refuses
-	// that too (it cannot allocate the ring) gets the library's own default.
-	// The chain is per open, not remembered, so the next open asks for the step
-	// in state again (step 0 unless the device had escalated). A file device
-	// paces itself and has no geometry to fall back from.
+	// An open that fails at step 0 falls back for this open only (see
+	// geometryShortPeriod), so asking for a 60 ms period does not make a device
+	// less available than a 20 ms period did: any failure that is not busy,
+	// gone or permanent retries at geometryShortPeriod, and only a refusal there
+	// (a ring the driver cannot allocate) goes on to geometryFloor. A file
+	// device paces itself and has no geometry to fall back from.
 	if err != nil && step == 0 && !virtual && geometryFallback(err) {
 		stepZeroErr := err
 		step = geometryShortPeriod

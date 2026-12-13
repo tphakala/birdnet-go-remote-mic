@@ -96,8 +96,9 @@ func describeGeometry(g audio.Geometry, rate int) string {
 // positive.
 func frameMillis(frames int64, rate int) int64 { return frames * 1000 / int64(rate) }
 
-// geometryFallback reports whether a failed escalated open should be retried one
-// step lower. Busy (another process holds the device), gone and permanent
+// geometryFallback reports whether a failed open should be retried one step
+// lower: an escalated step back toward the default, or step 0 at
+// geometryShortPeriod (see openAndStart). Busy (another process holds the device), gone and permanent
 // errors say nothing about the geometry, so they are not retried at another
 // step; any other failure, whatever the library calls it, goes back to what
 // worked for this open (geometryRefused decides whether it is remembered).

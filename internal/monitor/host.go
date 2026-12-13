@@ -49,8 +49,9 @@ const (
 	// fan-out dropped. Drops are counted per item (a capture period, or one
 	// client's frame); in the default geometry capture periods and mono Opus
 	// packets last 60 ms and stereo Opus packets 40 ms, so 0.3/s is about 2% of
-	// the audio, as 1.0/s was at 20 ms items. With whole counts per 10 s poll
-	// the onset needs 4 drops in a poll.
+	// the audio, as 1.0/s was at 20 ms items (a device on a 20 ms fallback
+	// geometry alarms at a smaller share). With whole counts per 10 s poll the
+	// onset needs 4 drops in a poll.
 	dropsPerSecond = 0.3
 
 	// Capture overruns are sporadic events rather than a steady rate, so their

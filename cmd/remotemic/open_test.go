@@ -236,9 +236,9 @@ func (c *grantingCapture) NegotiatedGeometry() audio.Geometry { return c.granted
 // TestOpenDeviceRetryGeometry pins the ladder's wiring into the capture open,
 // through the appliance's production opener: a step becomes the requested
 // period and buffer target in frames at the device's rate (geometryShortPeriod
-// main's former 20 ms default, geometryFloor the zero Geometry, the library
-// default), and the runtime records what the driver granted, not what was
-// asked.
+// a 20 ms period with the 500 ms target, geometryFloor the zero Geometry, the
+// library default), and the runtime records what the driver granted, not what
+// was asked.
 func TestOpenDeviceRetryGeometry(t *testing.T) {
 	cases := []struct {
 		name string
