@@ -156,8 +156,8 @@ func framesDur(frames, rate int) time.Duration {
 // packets hold a 60 ms capture period with room for a driver that rounds the
 // period up to 80 ms, so a PCM stream whose period fits in one batch (for
 // example 48 kHz mono or stereo up to 80 ms) sends one frame, and one network
-// write, per period; at high rates and channel counts the 15360-byte cap
-// makes several. A frame is at most 4 x 15360 bytes.
+// write, per period; a longer period, or the 15360-byte cap at high rates and
+// channel counts, makes several. A frame is at most 4 x 15360 bytes.
 const MaxBatchPackets = 4
 
 // pcmPacketFrames is the length in sample frames of one L16 packet the PCM
