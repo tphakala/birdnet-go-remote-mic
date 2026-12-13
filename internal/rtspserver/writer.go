@@ -101,10 +101,11 @@ func (s *rtpSender) appendFrame(dst []byte, f *pipeline.Frame) (out []byte, firs
 // connection's subscription and writes each frame's RTP packets (one, or a
 // PCM batch of several) in one network write, then emits an RTCP sender
 // report every SRInterval. It owns the reused packet buffer, which starts at
-// one packet and grows once to a full batch for a PCM stream whose frames
-// need more, and every write goes through writeRaw so it never
-// interleaves with an RTSP response. Each connection has its own SSRC,
-// sequence and timestamp state, so clients of one stream are independent.
+// one packet and, for a PCM stream (its frames carry PacketBytes), grows once
+// to a full batch when that is larger, and every write goes through writeRaw
+// so it never interleaves with an RTSP response. Each connection has its own
+// SSRC, sequence and timestamp state, so clients of one stream are
+// independent.
 // Timestamps follow the frames' stream position (pipeline.Frame.Pos) from the
 // first frame sent, so a dropped frame leaves a gap; sequence numbers count
 // packets sent.
