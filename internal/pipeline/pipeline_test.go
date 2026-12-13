@@ -146,6 +146,7 @@ func TestBurstFramesSaturates(t *testing.T) {
 		{"opus burst beyond int32", config.ModeOpus, 48000, 1, math.MaxInt, math.MaxInt, math.MaxInt32},
 		{"pcm burst beyond int32", config.ModePCM, 48000, 1, math.MaxInt, math.MaxInt, math.MaxInt32},
 		{"pcm frame size that overflows int", config.ModePCM, 48000, math.MaxInt/2 + 1, 960, 2, 1920},
+		{"pcm rate whose 20 ms of frames overflows int", config.ModePCM, math.MaxInt, 30, 960, 1, 4},
 	}
 	for _, tc := range cases {
 		s := config.Stream{Mode: tc.mode}
