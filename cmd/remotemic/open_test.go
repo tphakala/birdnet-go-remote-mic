@@ -227,7 +227,7 @@ func TestOpenDeviceRuntimeReadsCaptureOverruns(t *testing.T) {
 // grantingCapture is a capture that reports the geometry its "driver" granted,
 // which may differ from the one requested.
 type grantingCapture struct {
-	geomSource
+	audio.Source
 	granted audio.Geometry
 }
 
@@ -257,7 +257,7 @@ func TestOpenDeviceRetryGeometry(t *testing.T) {
 			var asked audio.Geometry
 			defer swapOpenCaptureAt(func(_ *config.Device, _ int, geo audio.Geometry) (audio.Source, capture.Format, error) {
 				asked = geo
-				return &grantingCapture{geomSource{tc.rate, 1}, granted}, capture.FormatS16LE, nil
+				return &grantingCapture{audio.NewFakeSource(tc.rate, 1, nil), granted}, capture.FormatS16LE, nil
 			})()
 			dev := &config.Device{Name: "g", Device: devMissing, Rate: tc.rate, Format: testFmtS16, Streams: []config.Stream{{Path: "/g", Mode: config.ModePCM, Channels: []int{1}}}}
 			rt, err := newAppliance(t.Context(), nil, nil, nil, nil, nil).open(dev, tc.step, levels.NewHub())
@@ -282,25 +282,31 @@ func (g geomSource) Negotiated() (rate, channels int) { return g.rate, g.channel
 func (g geomSource) Read() (audio.Period, error)      { return audio.Period{}, io.EOF }
 func (g geomSource) Close() error                     { return nil }
 
-// TestBuildRuntimeSizesQueuesFromGrantedRing pins that each stream's subscriber
-// queue holds the frames its stage makes from a full fan-out queue, which is
-// sized from the ring the driver granted: a capture that resumes after a stall
-// delivers that backlog at once, and a playing client must not drop it.
+// TestBuildRuntimeSizesQueuesFromGrantedRing pins that the fan-out queue holds
+// the ring the driver granted plus its slack, and each stream's subscriber
+// queue the frames its stage makes from a full fan-out queue: a capture that
+// resumes after a stall delivers that backlog at once, and neither queue may
+// drop it while a client plays.
 func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
+	const extra = 5
 	cases := []struct {
-		name      string
-		rate, ch  int
-		mode      config.Mode
-		granted   audio.Geometry
-		wantQueue int
+		name                string
+		rate, ch            int
+		mode                config.Mode
+		granted             audio.Geometry
+		wantFanout, wantSub int
 	}{
-		{"48 kHz opus mono", 48000, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 64},
-		{"384 kHz pcm 8 ch", 384000, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 264},
+		{"48 kHz opus mono", 48000, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 33, 64},
+		{"384 kHz pcm 8 ch", 384000, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 264},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			periods := make([][]byte, tc.wantFanout+extra)
+			for i := range periods {
+				periods[i] = make([]byte, tc.granted.PeriodFrames*tc.ch*2)
+			}
 			defer swapOpenCaptureAt(func(*config.Device, int, audio.Geometry) (audio.Source, capture.Format, error) {
-				return &grantingCapture{geomSource{tc.rate, tc.ch}, tc.granted}, capture.FormatS16LE, nil
+				return &grantingCapture{audio.NewFakeSource(tc.rate, tc.ch, periods), tc.granted}, capture.FormatS16LE, nil
 			})()
 			chans := make([]int, tc.ch)
 			for i := range chans {
@@ -319,13 +325,21 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 				t.Fatalf("Subscribe: %v", err)
 			}
 			defer sub.Close()
-			for i := range tc.wantQueue {
+			// With the client playing and no stage reading, the fan-out queues
+			// what it can of the backlog and drops the rest.
+			if err := rt.fanout.Run(); err != nil {
+				t.Fatalf("fan-out Run: %v", err)
+			}
+			if got := rt.streams[0].dropped.Load(); got != extra {
+				t.Errorf("fan-out dropped %d of %d periods, want %d (the queue holds %d)", got, len(periods), extra, tc.wantFanout)
+			}
+			for i := range tc.wantSub {
 				if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 0 {
-					t.Fatalf("Push %d dropped, want the queue to hold %d frames", i, tc.wantQueue)
+					t.Fatalf("Push %d dropped, want the queue to hold %d frames", i, tc.wantSub)
 				}
 			}
 			if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 1 {
-				t.Errorf("Push %d dropped %d, want 1 (the queue holds %d frames)", tc.wantQueue, n, tc.wantQueue)
+				t.Errorf("Push %d dropped %d, want 1 (the queue holds %d frames)", tc.wantSub, n, tc.wantSub)
 			}
 		})
 	}

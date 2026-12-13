@@ -489,6 +489,17 @@ func TestStepZeroRefusalOpensAtLibraryDefault(t *testing.T) {
 				t.Errorf("state = %s, want skipped", s)
 			}
 		}},
+		{"a file device gets no floor open", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
+			t := h.t
+			failAt[0] = refused
+			d := mothDevice()
+			d.Device = "file:/nonexistent/moth.wav"
+			h.app.reconcile(&config.Config{Devices: []config.Device{d}})
+			h.wantSteps(0)
+			if s := h.app.devices["moth"].currentState(); s != mgmtserver.StateSkipped {
+				t.Errorf("state = %s, want skipped", s)
+			}
+		}},
 		{"refused down from an escalated step opens at the floor and clears", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
 			t := h.t
 			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
@@ -560,10 +571,17 @@ func TestCapturePeriodConditionAndLogNameGrantedGeometry(t *testing.T) {
 			if got := logBuf.String(); !strings.Contains(got, `capture "moth"`) || strings.Contains(got, ", period ") {
 				t.Fatalf("log = %q, want a capture line without a period suffix for a source that reports no geometry", got)
 			}
-			// The driver granted step 1's 40 ms period with only 8 periods.
-			h.app.open = grantingOpener(h.app.open, map[int]audio.Geometry{1: {PeriodFrames: 1920, Periods: 8}})
+			// The driver granted step 0 only 8 periods, and step 1's 40 ms period
+			// with only 8 periods.
+			h.app.open = grantingOpener(h.app.open, map[int]audio.Geometry{
+				0: {PeriodFrames: 960, Periods: 8},
+				1: {PeriodFrames: 1920, Periods: 8},
+			})
 			h.shortfall()
 			h.shortfall()
+			if got := logBuf.String(); !strings.Contains(got, "fell short of its sample rate 2 times at a 20 ms period and 8 periods (160 ms buffer)") {
+				t.Errorf("log = %q, want the shortfall line to name the granted 20 ms x 8", got)
+			}
 			if got := logBuf.String(); !strings.Contains(got, "period 1920 frames x 8") {
 				t.Errorf("log = %q, want the granted period 1920 frames x 8", got)
 			}
