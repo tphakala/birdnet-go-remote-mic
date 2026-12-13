@@ -356,21 +356,24 @@ func TestServeSwitchesToBatchOnlyWhenServing(t *testing.T) {
 	seedConfigWithToken(t, path, tokenOld)
 	t.Setenv(configEnv, "")
 
-	started := stubRunAppliance(t)
+	stubRunAppliance(t)
 	calls := stubSchedBatch(t, errors.New("refused"))
-	if code, _, errOut := runCLI(cmdServe, flagConfig, path, argCheck); code != 0 || !*started || *calls != 0 {
-		t.Errorf("serve --check: exit %d started %t switches %d stderr %q, want it to run with no switch", code, *started, *calls, errOut)
+	// atStart is the switch count when the appliance starts, -1 until then.
+	atStart := -1
+	runAppliance = func(string, serveOverrides, bool, string) error { atStart = *calls; return nil }
+	if code, _, errOut := runCLI(cmdServe, flagConfig, path, argCheck); code != 0 || atStart != 0 || *calls != 0 {
+		t.Errorf("serve --check: exit %d switches at start %d, after %d, stderr %q, want it to run with no switch", code, atStart, *calls, errOut)
 	}
 
 	stubEUID(t, os.Geteuid()+1)
-	*started = false
-	if code, _, _ := runCLI(cmdServe, flagConfig, path); code != 1 || *started || *calls != 0 {
-		t.Errorf("serve refused: exit %d started %t switches %d, want no switch", code, *started, *calls)
+	atStart = -1
+	if code, _, _ := runCLI(cmdServe, flagConfig, path); code != 1 || atStart != -1 || *calls != 0 {
+		t.Errorf("serve refused: exit %d switches at start %d, after %d, want no start and no switch", code, atStart, *calls)
 	}
 
 	stubEUID(t, os.Geteuid())
-	if code, _, errOut := runCLI(cmdServe, flagConfig, path); code != 0 || !*started || *calls != 1 {
-		t.Errorf("serve: exit %d started %t switches %d stderr %q, want one switch and the appliance started despite the error", code, *started, *calls, errOut)
+	if code, _, errOut := runCLI(cmdServe, flagConfig, path); code != 0 || atStart != 1 || *calls != 1 {
+		t.Errorf("serve: exit %d switches at start %d, after %d, stderr %q, want one switch before the appliance starts, despite the error", code, atStart, *calls, errOut)
 	}
 }
 
