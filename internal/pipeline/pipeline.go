@@ -117,8 +117,9 @@ const maxL16Payload = 15360
 // opusPacketSamples is the length of one Opus packet the stage emits, in
 // samples per channel at 48 kHz: 1920 (40 ms) for stereo, 2880 (60 ms) for
 // any other channel count, matching the len(Channels) == 2 test SDPSpec uses
-// for sprop-stereo. At the default bitrates such a packet stays within one TCP
-// segment (about 960 B mono, 1280 B stereo), and no packet exceeds 60 ms.
+// for sprop-stereo. At the default bitrates such a packet averages about 960 B
+// (mono) or 1280 B (stereo), within one TCP segment, and no packet exceeds
+// 60 ms.
 func opusPacketSamples(ch int) int {
 	if ch == 2 {
 		return 1920
@@ -390,8 +391,9 @@ func CodecName(mode config.Mode) string {
 // the stream's own values (the selected channel count feeds the L16 rtpmap).
 // Opus is always advertised as opus/48000/2 per RFC 7587, with sprop-stereo
 // reflecting the selection: 1 for a two-channel (stereo) stream, 0 for mono.
-// ptime is the packet length the stage sends: 60 ms for mono Opus, 40 ms for
-// stereo Opus, 20 ms for L16.
+// ptime is the Opus packet length the stage sends (60 ms mono, 40 ms stereo)
+// and, for L16, its longest payload (20 ms; the 15360-byte cap shortens
+// payloads at high rates and channel counts).
 func SDPSpec(s *config.Stream, name string, rate, channels int) sdp.WriteSpec {
 	if s.Mode == config.ModeOpus {
 		fmtp := "sprop-stereo=0"
