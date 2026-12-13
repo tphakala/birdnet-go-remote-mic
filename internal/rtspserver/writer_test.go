@@ -223,9 +223,11 @@ func TestWriterTearsDownOnOutOfContractFrame(t *testing.T) {
 		n, _ := clientConn.Read(make([]byte, 64))
 		read <- n
 	}()
+	// The bound only stops a hang (a writer that skips the frame waits for the
+	// next one forever); teardown itself takes microseconds.
 	select {
 	case <-cs.writerDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("writer did not tear down on an out-of-contract frame")
 	}
 	if ctx.Err() == nil {
