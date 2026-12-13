@@ -125,7 +125,8 @@ type appliance struct {
 
 	// open builds and starts one device's runtime, resolving the hardware open
 	// channel count per attempt (see openDeviceRetry), at capture geometry ladder
-	// step step (0 is the appliance default, geometryFloor the library's). It is
+	// step step (0 is the appliance default; geometryShortPeriod and
+	// geometryFloor the per-open fallbacks below it, see geometryFor). It is
 	// a field so tests can inject a fake capture source instead of opening real
 	// ALSA hardware; in production it is openRuntime.
 	open func(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error)
@@ -725,18 +726,23 @@ func (a *appliance) openAndStart(dev *config.Device) *deviceRuntime {
 	if refusedAt >= 0 {
 		a.geometryRefuse(dev.Name, refusedAt)
 	}
-	// A driver that refuses step 0's buffer outright (it cannot allocate the
-	// ring) still gets an open with the library's own default, so asking for a
-	// larger buffer never makes a device less available than before. It is
-	// per open, not remembered, so the next open asks for the step in state
-	// again (step 0 unless the device had escalated) and the device takes the
-	// larger buffer once the driver can allocate it.
-	if err != nil && step == 0 && !virtual && geometryRefused(err) {
-		refusal := err
-		step = geometryFloor
-		if rt, err = a.open(&d, step, a.hub); err == nil && asked == 0 {
-			a.logAttemptf("device %q: the driver refused %s (%v); opened with %s", dev.Name,
-				describeGeometry(geometryFor(dev.Rate, 0), dev.Rate), refusal, describeGeometry(rt.geometryOrStep(step), rt.rate))
+	// An open that fails at step 0 falls back for this open only (see
+	// geometryShortPeriod), so asking for a 60 ms period does not make a device
+	// less available than a 20 ms period did: any failure that is not busy,
+	// gone or permanent retries at geometryShortPeriod, and only a refusal there
+	// (a ring the driver cannot allocate) goes on to geometryFloor. A file
+	// device paces itself and has no geometry to fall back from.
+	if err != nil && step == 0 && !virtual && geometryFallback(err) {
+		stepZeroErr := err
+		step = geometryShortPeriod
+		rt, err = a.open(&d, step, a.hub)
+		if err != nil && geometryRefused(err) {
+			step = geometryFloor
+			rt, err = a.open(&d, step, a.hub)
+		}
+		if err == nil && asked == 0 {
+			a.logAttemptf("device %q: opening with %s failed (%v); opened with %s", dev.Name,
+				describeGeometry(geometryFor(dev.Rate, 0), dev.Rate), stepZeroErr, describeGeometry(rt.geometryOrStep(step), rt.rate))
 		}
 	}
 	if err != nil {
@@ -1121,7 +1127,7 @@ func (a *appliance) onPumpDone(res pumpResult) {
 		res.rt.markFailed(res.err, cause)
 		name := res.rt.dev.Name
 		// The run is over either way: a run of an hour or more forgets the device's
-		// capture period escalation, before a shortfall below counts again.
+		// capture buffer escalation, before a shortfall below counts again.
 		a.geometryRunEnded(res.rt)
 		// A device that died after opening enters the same down condition as one
 		// that never opened. Decide whether the device was LOST (unplugged or
@@ -1183,7 +1189,7 @@ func (a *appliance) onPumpDone(res pumpResult) {
 			// named as a stall in the log, the message, the cause and the title. It
 			// is retryable and one condition with failed (see sameCondition), so the
 			// banner pairing and the one-onset rule hold.
-			// A *ShortfallError also counts toward a larger capture period (see
+			// A *ShortfallError also counts toward a larger capture buffer (see
 			// geometryShortfall); a *StallError does not.
 			if a.nextFailureLogged(name) {
 				if stalled {
@@ -1203,7 +1209,7 @@ func (a *appliance) onPumpDone(res pumpResult) {
 			n := deviceDownOnset(name, title, msg)
 			a.markDown(name, cause, &n)
 			a.scheduleRetry(&res.rt.dev, false)
-			// Count a shortfall toward a larger capture period only for a device
+			// Count a shortfall toward a larger capture buffer only for a device
 			// scheduleRetry keeps retrying (a stable id); see geometryShortfall.
 			if _, ok := errors.AsType[*capture.ShortfallError](res.err); ok && a.retries[name] != nil {
 				a.geometryShortfall(res.rt)

@@ -223,8 +223,8 @@ type deviceRuntime struct {
 	superseded bool
 
 	// geoStep is the capture geometry ladder step this runtime actually opened at
-	// (below the step asked for after a fallback, and geometryFloor after the
-	// driver refused step 0's buffer), started is when it began
+	// (below the step asked for after a fallback, and geometryShortPeriod or
+	// geometryFloor after step 0 failed to open), started is when it began
 	// serving (both set by openAndStart, and read only on the run-loop goroutine,
 	// like superseded). geometry is the period geometry the driver granted (zero
 	// when the source cannot report it; see audio.NegotiatedGeometry). openDevice
@@ -407,8 +407,9 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 // device another process holds fails at once with ErrDeviceInUse and is retried,
 // then reported skipped, without parking the reconcile goroutine that runs this.
 //
-// step is the capture geometry ladder step to open at (see geometryLadder), or
-// geometryFloor for the library default. The retry budget applies at every
+// step is the capture geometry ladder step to open at (see geometryLadder),
+// geometryShortPeriod for a 20 ms period, or geometryFloor for the library
+// default. The retry budget applies at every
 // step; a caller that wants a fallback to a smaller step after it is spent does
 // that itself (see openAndStart).
 func openDeviceRetry(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error) {
