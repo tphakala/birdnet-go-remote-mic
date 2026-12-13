@@ -16,10 +16,12 @@ type Period struct {
 	// Pos is the stream position of the period's first frame, counted in frames
 	// at the capture rate from the start of the fan-out's capture. The fan-out
 	// counts every period it read, including ones it sent no consumer (idle) or
-	// dropped for a full queue, so a gap in Pos between two periods a stage reads
-	// is exactly the audio lost between them. Zero for a period straight from a
-	// capture; NewFakeSource numbers its periods the same way, and NewPeriodSource
-	// keeps it as given.
+	// dropped for a full queue, and the frames the capture reported lost before
+	// a period, so a gap in Pos between two periods a stage reads is the audio
+	// lost between them: exact for periods the fan-out did not deliver, the
+	// capture's estimate for audio it never delivered. Zero for a period straight
+	// from a capture; NewFakeSource numbers its periods the same way, and
+	// NewPeriodSource keeps it as given.
 	Pos uint64
 	// Session is the play session of the stream a fan-out consumer's period
 	// was sent for (see FanoutStream.Gate), so a stage can drop a period queued
@@ -53,14 +55,33 @@ type overrunCounter interface {
 // Overruns returns src's cumulative count of recovered capture overruns (ALSA
 // xruns). Each one is a gap where audio was lost, usually because the capture
 // buffer filled before it was drained (go-audio-capture also counts a recovered
-// system suspend); the capture recovers and keeps reading, so the count is the
-// capture layer's only trace. A file source (internal/filesource) counts here
-// the times playback fell behind real time and restarted its clock, which
-// skips no audio. A source that cannot count them (a fake, a fan-out consumer)
-// reports zero.
+// system suspend); the capture recovers and keeps reading, and the frames it
+// lost show as a gap in the fan-out's Period.Pos. A file source
+// (internal/filesource) counts here the times playback fell behind real time
+// and restarted its clock, which skips no audio. A source that cannot count
+// them (a fake, a fan-out consumer) reports zero.
 func Overruns(src Source) uint64 {
 	if c, ok := src.(overrunCounter); ok {
 		return c.Overruns()
+	}
+	return 0
+}
+
+// lostFrameCounter is implemented by a capture Source that can report the
+// frames its capture lost while recovering inside Read, and by a wrapper that
+// forwards the count; the fan-out adds the rise across each Read to
+// Period.Pos. A source that skips no audio when it recovers (a file source
+// re-anchoring its clock), a fake, or a fan-out consumer must not implement
+// it, and counts zero.
+type lostFrameCounter interface {
+	LostFrames() uint64
+}
+
+// lostFrames returns src's cumulative count of frames its capture lost, or
+// zero for a source that cannot count them.
+func lostFrames(src Source) uint64 {
+	if c, ok := src.(lostFrameCounter); ok {
+		return c.LostFrames()
 	}
 	return 0
 }

@@ -5,6 +5,8 @@ package audio
 import (
 	"encoding/binary"
 	"errors"
+	"io"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -26,8 +28,9 @@ func (s *stubStream) Start() error               { s.started = true; return nil 
 func (s *stubStream) Read(buf []byte) (int, error) {
 	return len(buf) / 2, nil
 }
-func (s *stubStream) Close() error  { s.closed = true; return nil }
-func (s *stubStream) Xruns() uint64 { return s.xruns }
+func (s *stubStream) Close() error       { s.closed = true; return nil }
+func (s *stubStream) Xruns() uint64      { return s.xruns }
+func (s *stubStream) LostFrames() uint64 { return 0 }
 
 func swapOpenStream(neg capture.Config) (stub *stubStream, restore func()) {
 	stub = &stubStream{neg: neg}
@@ -209,8 +212,9 @@ func (s *twoChanStub) Read(buf []byte) (int, error) {
 	}
 	return frames, nil
 }
-func (s *twoChanStub) Close() error  { s.closed = true; return nil }
-func (s *twoChanStub) Xruns() uint64 { return 0 }
+func (s *twoChanStub) Close() error       { s.closed = true; return nil }
+func (s *twoChanStub) Xruns() uint64      { return 0 }
+func (s *twoChanStub) LostFrames() uint64 { return 0 }
 
 func TestOpenCaptureOpensAtResolvedCountUnselected(t *testing.T) {
 	// A stereo-only device (opens only at 2 channels) with a single-channel
@@ -278,8 +282,9 @@ func (s *s32Stream) Read(buf []byte) (int, error) {
 	}
 	return len(s.samples) / s.neg.Channels, nil
 }
-func (s *s32Stream) Close() error  { s.closed = true; return nil }
-func (s *s32Stream) Xruns() uint64 { return s.xruns }
+func (s *s32Stream) Close() error       { s.closed = true; return nil }
+func (s *s32Stream) Xruns() uint64      { return s.xruns }
+func (s *s32Stream) LostFrames() uint64 { return 0 }
 
 func TestOpenCaptureFallsBackToS32AndDownconverts(t *testing.T) {
 	// The device rejects S16 (here with a rate error, which must NOT short-circuit
@@ -358,8 +363,9 @@ func (s *s243Stream) Read(buf []byte) (int, error) {
 	}
 	return len(s.samples) / s.neg.Channels, nil
 }
-func (s *s243Stream) Close() error  { s.closed = true; return nil }
-func (s *s243Stream) Xruns() uint64 { return 0 }
+func (s *s243Stream) Close() error       { s.closed = true; return nil }
+func (s *s243Stream) Xruns() uint64      { return 0 }
+func (s *s243Stream) LostFrames() uint64 { return 0 }
 
 func TestOpenCaptureFallsBackToS243LEAndDownconverts(t *testing.T) {
 	// The Apogee HypeMiC (issue #76) exposes only native 24-bit packed capture, so
@@ -442,8 +448,9 @@ func (s *s24leStream) Read(buf []byte) (int, error) {
 	}
 	return len(s.words) / s.neg.Channels, nil
 }
-func (s *s24leStream) Close() error  { s.closed = true; return nil }
-func (s *s24leStream) Xruns() uint64 { return 0 }
+func (s *s24leStream) Close() error       { s.closed = true; return nil }
+func (s *s24leStream) Xruns() uint64      { return 0 }
+func (s *s24leStream) LostFrames() uint64 { return 0 }
 
 func TestOpenCaptureFallsBackToS24LEAndDownconverts(t *testing.T) {
 	// A 24-in-32 interface: S16 and S32 fail and the device opens in S24_LE, before
@@ -734,6 +741,93 @@ func TestOpenCapturePrefersRangedFormatError(t *testing.T) {
 			_, err := OpenCapture(&config.Device{Device: testDevID, Rate: 384000, Format: testFmtS16, Streams: []config.Stream{{Channels: []int{1}}}})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("surfaced %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// lossyRead is one scripted Read of lossyStream: the frames it returns and the
+// frames the stream counts as lost just before them.
+type lossyRead struct {
+	frames int
+	lost   uint64
+}
+
+// lossyStream is a captureStream that plays a script of reads, raising its
+// lost-frame count inside the Read that recovered, before it returns (as
+// go-audio-capture does), and ends with io.EOF.
+type lossyStream struct {
+	neg    capture.Config
+	script []lossyRead
+	lost   uint64
+}
+
+func (s *lossyStream) Negotiated() capture.Config { return s.neg }
+func (s *lossyStream) Start() error               { return nil }
+func (s *lossyStream) Read([]byte) (int, error) {
+	if len(s.script) == 0 {
+		return 0, io.EOF
+	}
+	r := s.script[0]
+	s.script = s.script[1:]
+	s.lost += r.lost
+	return r.frames, nil
+}
+func (s *lossyStream) Close() error       { return nil }
+func (s *lossyStream) Xruns() uint64      { return 0 }
+func (s *lossyStream) LostFrames() uint64 { return s.lost }
+
+// TestCaptureLostFramesLeaveGapInStreamPosition pins that the frames the
+// capture reports lost in the Read that recovered move that Read's period, and
+// every later one, by exactly that many frames, through the production wiring
+// (capture adapter, metered wrapper, fan-out, selecting source), for the plain
+// and the converting adapter.
+func TestCaptureLostFramesLeaveGapInStreamPosition(t *testing.T) {
+	// Not parallel: swaps the openStream seam.
+	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
+		t.Run(format.String(), func(t *testing.T) {
+			prev := openStream
+			openStream = func(cfg capture.Config) (captureStream, error) {
+				if cfg.Format != format {
+					return nil, &capture.BadFormatError{Channels: cfg.Channels}
+				}
+				return &lossyStream{
+					neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480},
+					script: []lossyRead{{480, 0}, {480, 0}, {300, 1377}, {480, 0}},
+				}, nil
+			}
+			defer func() { openStream = prev }()
+
+			src, got, err := OpenCaptureAt(&config.Device{Device: testDevID, Rate: 48000, Format: testFmtS16, Streams: []config.Stream{{Channels: []int{2}}}}, 2, Geometry{})
+			if err != nil {
+				t.Fatalf("OpenCaptureAt: %v", err)
+			}
+			defer func() { _ = src.Close() }()
+			if got != format {
+				t.Fatalf("negotiated format = %v, want %v", got, format)
+			}
+			f, cons := NewFanout(NewMeteredSource(src, &countObserver{}), "dev", always(new(atomic.Uint64)))
+			sel := NewSelectingSource(cons[0], 2, []int{2})
+			// Four periods fit the fan-out queue, so Run queues them all and
+			// closes the feed on EOF.
+			if err := f.Run(); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			want := []struct {
+				pos    uint64
+				frames int
+			}{{0, 480}, {480, 480}, {2337, 300}, {2637, 480}}
+			for i, w := range want {
+				p, err := sel.Read()
+				if err != nil {
+					t.Fatalf("period %d: Read: %v", i, err)
+				}
+				if p.Pos != w.pos || p.Frames != w.frames {
+					t.Errorf("period %d: got Pos %d, %d frames; want Pos %d, %d frames", i, p.Pos, p.Frames, w.pos, w.frames)
+				}
+			}
+			if _, err := sel.Read(); !errors.Is(err, io.EOF) {
+				t.Errorf("after the script: got %v, want io.EOF", err)
 			}
 		})
 	}

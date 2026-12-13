@@ -37,15 +37,19 @@ const fanoutBuffer = 8
 // was read from the capture, so a stage that has fallen behind drops what was
 // queued for an earlier play session and stamps the rest with their capture
 // time. It also carries the period's stream position (Period.Pos), counted
-// over every period read, so a consumer can tell how much audio it missed.
+// over every period read and the frames the capture lost between them, so a
+// consumer can tell how much audio it missed.
 type Fanout struct {
 	src       Source
 	name      string
 	consumers []*fanoutConsumer
 	closeOnce sync.Once
 	// pos is the stream position of the next period: the frames of every period
-	// read so far. Run's goroutine is its only user, so it needs no lock.
+	// read so far, plus the frames the capture reported lost before them. Run's
+	// goroutine is the only user of pos and lostSeen, so they need no lock.
 	pos uint64
+	// lostSeen is src's lost-frame count (lostFrames) after the last Read.
+	lostSeen uint64
 }
 
 // fanoutConsumer is one downstream Source fed by a Fanout. Read blocks until a
@@ -94,7 +98,10 @@ func NewFanout(src Source, name string, streams []FanoutStream) (*Fanout, []Sour
 		consumers[i] = c
 		out[i] = c
 	}
-	return &Fanout{src: src, name: name, consumers: consumers}, out
+	// The lost-frame baseline is taken here, not at the first distribute, so
+	// frames lost between Start and the first Read still move the first
+	// period's Pos.
+	return &Fanout{src: src, name: name, consumers: consumers, lostSeen: lostFrames(src)}, out
 }
 
 // Run reads the upstream source until it ends, copying each period and handing
@@ -133,12 +140,20 @@ func (f *Fanout) Run() error {
 // each carries the session it was sent for, so the stage drops them rather
 // than encode them for a client that starts playing before it reads them.
 //
-// Every period read advances the stream position by its frames, before the idle
+// Every period read first advances the stream position by the frames the
+// capture reported lost just before it, then by its own frames, before the idle
 // skip and the non-blocking send, so the Pos a consumer sees jumps over the
-// periods it was not sent or lost to a full queue. It is always the fan-out's own
-// count: unlike Captured, a zero Pos is a real position, so a position set by an
-// upstream source cannot be told apart from an unset one.
+// audio the capture lost and the periods it was not sent or lost to a full
+// queue. It is always the fan-out's own count: unlike Captured, a zero Pos is a
+// real position, so a position set by an upstream source cannot be told apart
+// from an unset one.
 func (f *Fanout) distribute(p Period) {
+	// The count is cumulative and never falls, so the comparison only guards
+	// against a wrapped difference.
+	if n := lostFrames(f.src); n > f.lostSeen {
+		f.pos += n - f.lostSeen
+		f.lostSeen = n
+	}
 	pos := f.pos
 	f.pos += uint64(p.Frames)
 	var cp Period
