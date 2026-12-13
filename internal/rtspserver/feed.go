@@ -39,7 +39,8 @@ const (
 	// appliance asks for; a driver that grants a longer ring than asked, or
 	// rounds to an odd period, can need more, and a slow subscriber then drops
 	// part of a burst, counted as dropped frames. The memory a stalled PCM
-	// client holds is bounded by pipeline.SubscriberDepth.
+	// client holds is bounded by pipeline.SubscriberDepth's 8 MiB cap, or by
+	// the 64-frame floor for a source that reports no geometry.
 	maxSubQueueDepth = 512
 )
 

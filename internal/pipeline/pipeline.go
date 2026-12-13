@@ -154,8 +154,10 @@ func framesDur(frames, rate int) time.Duration {
 
 // MaxBatchPackets is the most RTP packets one Frame carries. Four 20 ms L16
 // packets hold a 60 ms capture period with room for a driver that rounds the
-// period up to 80 ms, so a PCM stream sends one frame, and one network write,
-// per period; a frame is at most 4 x 15360 bytes.
+// period up to 80 ms, so a PCM stream whose period fits in one batch (for
+// example 48 kHz mono or stereo up to 80 ms) sends one frame, and one network
+// write, per period; at high rates and channel counts the 15360-byte cap
+// makes several. A frame is at most 4 x 15360 bytes.
 const MaxBatchPackets = 4
 
 // pcmPacketFrames is the length in sample frames of one L16 packet the PCM
