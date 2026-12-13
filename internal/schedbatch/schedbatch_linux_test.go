@@ -7,6 +7,7 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -209,17 +210,24 @@ func TestApplyStopsAtPassCap(t *testing.T) {
 // harmless: it only changes how they are woken. It runs alone so no other
 // test starts threads mid-check.
 func TestApplyRealThreads(t *testing.T) {
-	// A locked goroutine pins an extra thread while Apply runs.
+	// Every goroutine below holds its locked thread until release closes,
+	// and the test waits for all of them on every exit.
+	var wg sync.WaitGroup
 	release := make(chan struct{})
+	defer func() {
+		close(release)
+		wg.Wait()
+	}()
+
+	// A locked goroutine pins an extra thread while Apply runs.
 	locked := make(chan struct{})
-	go func() {
+	wg.Go(func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		close(locked)
 		<-release
-	}()
+	})
 	<-locked
-	defer close(release)
 
 	if _, err := Apply(); errors.Is(err, unix.EPERM) {
 		t.Skipf("sched_setattr refused here (a seccomp sandbox?): %v", err)
@@ -247,9 +255,8 @@ func TestApplyRealThreads(t *testing.T) {
 	// than the process has threads force the runtime to start new ones.
 	extra := len(tids) + 2
 	policies := make(chan uint32, extra)
-	hold := make(chan struct{})
 	for range extra {
-		go func() {
+		wg.Go(func() {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			a, err := unix.SchedGetAttr(0, 0)
@@ -258,13 +265,12 @@ func TestApplyRealThreads(t *testing.T) {
 			} else {
 				policies <- a.Policy
 			}
-			<-hold
-		}()
+			<-release
+		})
 	}
 	for range extra {
 		if p := <-policies; p != unix.SCHED_BATCH {
 			t.Errorf("thread started after Apply has policy %d, want SCHED_BATCH (%d)", p, unix.SCHED_BATCH)
 		}
 	}
-	close(hold)
 }
