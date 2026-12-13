@@ -3,10 +3,13 @@
 package schedbatch
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"maps"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,23 +20,35 @@ import (
 // spawn, when set, runs after each set and may add threads, standing in for a
 // thread that starts another mid-scan.
 type fakeThreads struct {
-	attrs map[int]unix.SchedAttr
-	fail  map[int]error // returned by set for that tid
-	gone  map[int]bool  // get returns ESRCH, as for a thread that exited
-	sets  []int
-	spawn func(f *fakeThreads, tid int)
-	onGet func(f *fakeThreads, tid int) // runs before each get
+	attrs   map[int]unix.SchedAttr
+	fail    map[int]error // returned by set for that tid
+	getFail map[int]error // returned by get for that tid
+	listErr error         // returned by list
+	gone    map[int]bool  // get returns ESRCH, as for a thread that exited
+	gets    []int
+	sets    []int
+	spawn   func(f *fakeThreads, tid int)
+	onGet   func(f *fakeThreads, tid int) // runs before each get
 }
 
 func (f *fakeThreads) sys() threadSys {
 	return threadSys{
-		list: func() ([]int, error) { return slices.Sorted(maps.Keys(f.attrs)), nil },
+		list: func() ([]int, error) {
+			if f.listErr != nil {
+				return nil, f.listErr
+			}
+			return slices.Sorted(maps.Keys(f.attrs)), nil
+		},
 		get: func(tid int) (*unix.SchedAttr, error) {
+			f.gets = append(f.gets, tid)
 			if f.onGet != nil {
 				f.onGet(f, tid)
 			}
 			if f.gone[tid] {
 				return nil, unix.ESRCH
+			}
+			if err := f.getFail[tid]; err != nil {
+				return nil, err
 			}
 			a, ok := f.attrs[tid]
 			if !ok {
@@ -124,25 +139,73 @@ func TestApplyIgnoresExitedThreads(t *testing.T) {
 
 func TestApplyKeepsGoingPastAnError(t *testing.T) {
 	t.Parallel()
-	f := &fakeThreads{
-		attrs: map[int]unix.SchedAttr{1: normal(0), 2: normal(0), 3: normal(0)},
-		fail:  map[int]error{2: unix.EPERM},
+	const thread2 = "thread 2"
+	threeNormal := func() map[int]unix.SchedAttr {
+		return map[int]unix.SchedAttr{1: normal(0), 2: normal(0), 3: normal(0)}
 	}
-	res, err := apply(f.sys(), maxPasses)
-	if !errors.Is(err, unix.EPERM) {
-		t.Fatalf("apply err %v, want EPERM", err)
-	}
-	if res.Switched != 2 {
-		t.Errorf("switched %d, want 2", res.Switched)
-	}
-	if got := f.attrs[1].Policy; got != unix.SCHED_BATCH {
-		t.Errorf("tid 1 policy %d, want SCHED_BATCH", got)
-	}
-	if got := f.attrs[3].Policy; got != unix.SCHED_BATCH {
-		t.Errorf("tid 3 policy %d, want SCHED_BATCH", got)
-	}
-	if want := []int{1, 2, 3}; !slices.Equal(f.sets, want) {
-		t.Errorf("set called for %v, want %v (tid 2 not retried)", f.sets, want)
+	for _, tc := range []struct {
+		name         string
+		f            *fakeThreads
+		passes       int
+		wantErr      error
+		wantInErr    string
+		wantSets     []int
+		wantSwitched int
+	}{
+		{
+			name:    "set refused on one thread",
+			f:       &fakeThreads{attrs: threeNormal(), fail: map[int]error{2: unix.EPERM}},
+			wantErr: unix.EPERM, wantInErr: thread2, wantSets: []int{1, 2, 3}, wantSwitched: 2,
+		},
+		{
+			name:    "read fails on one thread",
+			f:       &fakeThreads{attrs: threeNormal(), getFail: map[int]error{2: unix.EIO}},
+			wantErr: unix.EIO, wantInErr: thread2, wantSets: []int{1, 3}, wantSwitched: 2,
+		},
+		{
+			name: "first of two errors returned",
+			f: &fakeThreads{
+				attrs:   threeNormal(),
+				getFail: map[int]error{2: unix.EIO},
+				fail:    map[int]error{3: unix.EPERM},
+			},
+			wantErr: unix.EIO, wantInErr: thread2, wantSets: []int{1, 3}, wantSwitched: 1,
+		},
+		{
+			// Every switch of tid 2 and up starts one more thread, so the cap
+			// ends the scan; the earlier refusal stays the error.
+			name: "refusal kept over the pass cap",
+			f: &fakeThreads{
+				attrs: map[int]unix.SchedAttr{1: normal(0), 2: normal(0)},
+				fail:  map[int]error{1: unix.EPERM},
+				spawn: func(f *fakeThreads, tid int) { f.attrs[tid+1] = normal(0) },
+			},
+			passes:  3,
+			wantErr: unix.EPERM, wantInErr: "thread 1", wantSets: []int{1, 2, 3, 4}, wantSwitched: 3,
+		},
+		{
+			name:    "list fails",
+			f:       &fakeThreads{attrs: threeNormal(), listErr: unix.EIO},
+			wantErr: unix.EIO, wantInErr: "list threads", wantSwitched: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			passes := cmp.Or(tc.passes, maxPasses)
+			res, err := apply(tc.f.sys(), passes)
+			if !errors.Is(err, tc.wantErr) || !strings.Contains(fmt.Sprint(err), tc.wantInErr) {
+				t.Fatalf("apply err %v, want %v naming %q", err, tc.wantErr, tc.wantInErr)
+			}
+			if res.Switched != tc.wantSwitched {
+				t.Errorf("switched %d, want %d", res.Switched, tc.wantSwitched)
+			}
+			if !slices.Equal(tc.f.sets, tc.wantSets) {
+				t.Errorf("set called for %v, want %v (no failed thread retried)", tc.f.sets, tc.wantSets)
+			}
+			if gets := slices.Sorted(slices.Values(tc.f.gets)); len(slices.Compact(gets)) != len(tc.f.gets) {
+				t.Errorf("get called for %v, want each thread read once (no failed read retried)", tc.f.gets)
+			}
+		})
 	}
 }
 
