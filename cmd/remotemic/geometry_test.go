@@ -457,14 +457,14 @@ func TestStepZeroFailureFallsBackPerOpen(t *testing.T) {
 			h.wantSteps(0, geometryShortPeriod)
 			h.wantState(mgmtserver.StateServing)
 		}},
-		{"a failure at the short period that is not a refusal gets no library default open", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
-			failAt[0], failAt[geometryShortPeriod] = eio, eio
+		{"a failure at the short period that is not a refusal gets no library default open, whatever step 0 said", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
+			failAt[0], failAt[geometryShortPeriod] = refused, eio
 			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
 			h.wantSteps(0, geometryShortPeriod)
 			h.wantState(mgmtserver.StateSkipped)
 		}},
-		{"refused at the short period opens at the library default", func(h *geoHarness, failAt map[int]error, logBuf *bytes.Buffer) {
-			failAt[0], failAt[geometryShortPeriod] = refused, refused
+		{"refused at the short period opens at the library default, whatever step 0 said", func(h *geoHarness, failAt map[int]error, logBuf *bytes.Buffer) {
+			failAt[0], failAt[geometryShortPeriod] = eio, refused
 			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
 			h.wantSteps(0, geometryShortPeriod, geometryFloor)
 			h.wantState(mgmtserver.StateServing)
@@ -474,6 +474,18 @@ func TestStepZeroFailureFallsBackPerOpen(t *testing.T) {
 		}},
 		{"busy at step 0 gets no fallback", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
 			failAt[0] = capture.ErrDeviceInUse
+			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
+			h.wantSteps(0)
+			h.wantState(mgmtserver.StateSkipped)
+		}},
+		{"gone at step 0 gets no fallback", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
+			failAt[0] = capture.ErrDeviceGone
+			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
+			h.wantSteps(0)
+			h.wantState(mgmtserver.StateSkipped)
+		}},
+		{"a permanent error at step 0 gets no fallback", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
+			failAt[0] = &capture.ConfigError{Field: "rate", Reason: "unset"}
 			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
 			h.wantSteps(0)
 			h.wantState(mgmtserver.StateSkipped)
