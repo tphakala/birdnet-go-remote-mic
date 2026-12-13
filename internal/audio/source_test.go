@@ -41,7 +41,7 @@ func TestGeometryRingFrames(t *testing.T) {
 		g    Geometry
 		want int64
 	}{
-		{"buffer reported", Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 24000},
+		{"a buffer longer than period x count wins", Geometry{PeriodFrames: 960, Periods: 4, BufferFrames: 24000}, 24000},
 		{"only period x count reported", Geometry{PeriodFrames: 960, Periods: 25}, 24000},
 		{"negative fields count as zero", Geometry{PeriodFrames: -10, Periods: -10, BufferFrames: -5}, 0},
 	}
