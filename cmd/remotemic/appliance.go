@@ -125,9 +125,9 @@ type appliance struct {
 
 	// open builds and starts one device's runtime, resolving the hardware open
 	// channel count per attempt (see openDeviceRetry), at capture geometry ladder
-	// step step (0 is the library default). It is a field so tests can inject a
-	// fake capture source instead of opening real ALSA hardware; in production it
-	// is openRuntime.
+	// step step (0 is the appliance default, geometryFloor the library's). It is
+	// a field so tests can inject a fake capture source instead of opening real
+	// ALSA hardware; in production it is openRuntime.
 	open func(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error)
 	// files runs the file source opens of openRuntime, bounded and one per path.
 	files fileOpens
@@ -725,6 +725,20 @@ func (a *appliance) openAndStart(dev *config.Device) *deviceRuntime {
 	if refusedAt >= 0 {
 		a.geometryRefuse(dev.Name, refusedAt)
 	}
+	// A driver that refuses step 0's buffer outright (it cannot allocate the
+	// ring) still gets an open with the library's own default, so asking for a
+	// larger buffer never makes a device less available than before. It is
+	// per open, not remembered, so the next open asks for the step in state
+	// again (step 0 unless the device had escalated) and the device takes the
+	// larger buffer once the driver can allocate it.
+	if err != nil && step == 0 && !virtual && geometryRefused(err) {
+		refusal := err
+		step = geometryFloor
+		if rt, err = a.open(&d, step, a.hub); err == nil && asked == 0 {
+			a.logAttemptf("device %q: the driver refused %s (%v); opened with %s", dev.Name,
+				describeGeometry(geometryFor(dev.Rate, 0), dev.Rate), refusal, describeGeometry(rt.geometryOrStep(step), rt.rate))
+		}
+	}
 	if err != nil {
 		hint := restartHint(dev)
 		if dir, hidden := serviceHiddenDir(dev.Device); hidden {
@@ -777,18 +791,31 @@ func (a *appliance) openAndStart(dev *config.Device) *deviceRuntime {
 	}
 	a.alive++
 	go a.pump(rt)
-	// Step 0 logs exactly as it always did; an escalated open names its period.
-	geo := ""
-	if step > 0 {
-		g := rt.geometryOrStep(step)
-		geo = fmt.Sprintf(", period %d frames x %d", g.PeriodFrames, g.Periods)
-	}
+	geo := grantedNote(rt, step)
 	if len(rt.streams) == 1 {
 		a.logAttemptf("capture %q: %d Hz, %d ch on %s%s serving %s%s", rt.dev.Name, rt.rate, rt.channels, rt.dev.Device, atAddr(&hw), rt.streams[0].stream.Path, geo)
 	} else {
 		a.logAttemptf("capture %q: %d Hz, %d ch on %s%s serving %d streams%s", rt.dev.Name, rt.rate, rt.channels, rt.dev.Device, atAddr(&hw), len(rt.streams), geo)
 	}
 	return rt
+}
+
+// grantedNote is the capture log's suffix naming the geometry the driver
+// granted rt, opened at ladder step, and saying so when the driver allowed less
+// buffer than the step asked for. A source that reports no geometry (a file
+// source) adds nothing.
+func grantedNote(rt *deviceRuntime, step int) string {
+	g := rt.geometry
+	if g.Periods == 0 || rt.rate <= 0 {
+		return ""
+	}
+	buf := g.RingFrames()
+	note := fmt.Sprintf(", period %d frames x %d (%d ms, %d ms buffer)", g.PeriodFrames, g.Periods,
+		frameMillis(int64(g.PeriodFrames), rt.rate), frameMillis(buf, rt.rate))
+	if want := int64(geometryFor(rt.rate, step).BufferFrames); want > 0 && buf < want {
+		note += fmt.Sprintf(", less than the %d ms buffer asked for", frameMillis(want, rt.rate))
+	}
+	return note
 }
 
 // atAddr renders where a resolved device currently sits, for logs and messages:
@@ -1179,7 +1206,7 @@ func (a *appliance) onPumpDone(res pumpResult) {
 			// Count a shortfall toward a larger capture period only for a device
 			// scheduleRetry keeps retrying (a stable id); see geometryShortfall.
 			if _, ok := errors.AsType[*capture.ShortfallError](res.err); ok && a.retries[name] != nil {
-				a.geometryShortfall(&res.rt.dev, res.rt.geoStep)
+				a.geometryShortfall(res.rt)
 			}
 			// Only a device scheduleRetry keeps retrying records its fault: a
 			// card-index id is never retried unattended, so the config save its

@@ -190,7 +190,7 @@ func fakeOpenerWith(log *fakeOpenLog, newSrc func(rate, channels int) audio.Sour
 				track:  &rtspserver.Track{Path: s.Path, PayloadType: 96, Feed: frames},
 			})
 		}
-		fanout, consumers := audio.NewFanout(metered, dev.Name, fanoutStreams(streams))
+		fanout, consumers := audio.NewFanout(metered, dev.Name, audio.FanoutDepth(audio.Geometry{}, dev.Rate), fanoutStreams(streams))
 		for i := range streams {
 			streams[i].src = audio.NewSelectingSource(consumers[i], openCh, streams[i].stream.Channels)
 		}

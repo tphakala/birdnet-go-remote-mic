@@ -103,6 +103,27 @@ func TestFeedSlowSubscriberDropsOnlyItsOwn(t *testing.T) {
 	}
 }
 
+func TestNewFeedDepthClamps(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ depth, want int }{
+		{10, subQueueDepth},
+		{200, 200},
+		{5000, maxSubQueueDepth},
+	}
+	for _, tc := range cases {
+		f := NewFeedDepth(tc.depth)
+		mustSubscribe(t, f) // never read
+		for i := range tc.want {
+			if got := f.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); got != 0 {
+				t.Fatalf("NewFeedDepth(%d): Push %d dropped %d, want the queue to hold %d", tc.depth, i, got, tc.want)
+			}
+		}
+		if got := f.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); got != 1 {
+			t.Errorf("NewFeedDepth(%d): Push %d dropped %d, want 1 (the queue holds %d)", tc.depth, tc.want, got, tc.want)
+		}
+	}
+}
+
 func TestFeedEpoch(t *testing.T) {
 	t.Parallel()
 	f := NewFeed()

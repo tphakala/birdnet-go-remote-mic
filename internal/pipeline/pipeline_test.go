@@ -79,6 +79,83 @@ func TestPCMStagePayloadCap(t *testing.T) {
 	}
 }
 
+// TestBurstFrames runs each burst through the real stage and checks that
+// BurstFrames predicts the frames it emits, so the subscriber queues sized from
+// it cannot drift from what the stages do. carry frames are fed first as their
+// own period, standing in for samples an Opus stage still holds from before
+// the burst; they emit nothing on their own.
+func TestBurstFrames(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                                string
+		mode                                config.Mode
+		rate, ch, carry, periodFrames, nper int
+		want                                int
+	}{
+		{"pcm remainder splits per period", config.ModePCM, 48000, 1, 0, 1024, 3, 6},
+		{"pcm at the l16 payload cap", config.ModePCM, 384000, 8, 0, 7680, 2, 16},
+		{"opus accumulates short periods", config.ModeOpus, 48000, 1, 0, 240, 132, 33},
+		{"opus frames straddle period boundaries", config.ModeOpus, 48000, 1, 0, 1024, 15, 16},
+		{"opus carried samples round the burst up", config.ModeOpus, 48000, 1, 959, 1000, 1, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := config.Stream{Mode: tc.mode}
+			var periods [][]byte
+			if tc.carry > 0 {
+				periods = append(periods, make([]byte, tc.carry*tc.ch*2))
+			}
+			for range tc.nper {
+				periods = append(periods, make([]byte, tc.periodFrames*tc.ch*2))
+			}
+			stage := pipeline.NewPCM()
+			if tc.mode == config.ModeOpus {
+				stage = pipeline.NewOpus(s.Opus)
+			}
+			emitted := 0
+			if err := stage.Run(audio.NewFakeSource(tc.rate, tc.ch, periods), nil, func(pipeline.Frame) error {
+				emitted++
+				return nil
+			}); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if emitted != tc.want {
+				t.Fatalf("stage emitted %d frames, want %d (fix the table first)", emitted, tc.want)
+			}
+			if got := pipeline.BurstFrames(&s, tc.rate, tc.ch, tc.periodFrames, tc.nper); got != tc.want {
+				t.Errorf("BurstFrames = %d, want %d (what the stage emitted)", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBurstFramesSaturates pins BurstFrames on values its signature accepts but
+// no capture produces: the result saturates at math.MaxInt32 rather than wrap
+// when narrowed to int, and a channel count whose frame size overflows still
+// counts one frame per payload. The expected values are the same on 32-bit
+// and 64-bit int.
+func TestBurstFramesSaturates(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                         string
+		mode                         config.Mode
+		rate, ch, periodFrames, nper int
+		want                         int
+	}{
+		{"opus burst beyond int32", config.ModeOpus, 48000, 1, math.MaxInt, math.MaxInt, math.MaxInt32},
+		{"pcm burst beyond int32", config.ModePCM, 48000, 1, math.MaxInt, math.MaxInt, math.MaxInt32},
+		{"pcm frame size that overflows int", config.ModePCM, 48000, math.MaxInt/2 + 1, 960, 2, 1920},
+		{"pcm rate whose 20 ms of frames overflows int", config.ModePCM, math.MaxInt, 30, 960, 1, 4},
+	}
+	for _, tc := range cases {
+		s := config.Stream{Mode: tc.mode}
+		if got := pipeline.BurstFrames(&s, tc.rate, tc.ch, tc.periodFrames, tc.nper); got != tc.want {
+			t.Errorf("%s: BurstFrames = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestOpusStageFraming(t *testing.T) {
 	t.Parallel()
 	const rate, ch = 48000, 1

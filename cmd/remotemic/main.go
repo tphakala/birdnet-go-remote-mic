@@ -223,7 +223,8 @@ type deviceRuntime struct {
 	superseded bool
 
 	// geoStep is the capture geometry ladder step this runtime actually opened at
-	// (below the step asked for after a fallback), started is when it began
+	// (below the step asked for after a fallback, and geometryFloor after the
+	// driver refused step 0's buffer), started is when it began
 	// serving (both set by openAndStart, and read only on the run-loop goroutine,
 	// like superseded). geometry is the period geometry the driver granted (zero
 	// when the source cannot report it; see audio.NegotiatedGeometry). openDevice
@@ -332,6 +333,12 @@ func (a *appliance) openRuntime(dev *config.Device, step int, hub *levels.Hub) (
 func buildRuntime(dev *config.Device, base audio.Source, format string, hub *levels.Hub) (*deviceRuntime, error) {
 	rate, channels := base.Negotiated()
 	granted, _ := audio.NegotiatedGeometry(base)
+	// The queues are sized from the ring the driver granted, so the backlog a
+	// capture delivers at once after a stall is queued rather than dropped: the
+	// fan-out holds the whole ring, and each subscriber the frames its stage
+	// makes from a full fan-out queue. A source that reports no geometry (a
+	// file source) keeps the minimum depths.
+	fanDepth := audio.FanoutDepth(granted, rate)
 
 	// Build every stream's stage, SDP and track before starting anything, so a
 	// failure here closes the capture and reports the device skipped rather than
@@ -346,7 +353,7 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 			_ = base.Close()
 			return nil, fmt.Errorf("build sdp for %s: %w", s.Path, serr)
 		}
-		frames := rtspserver.NewFeed()
+		frames := rtspserver.NewFeedDepth(pipeline.BurstFrames(&s, rate, selCount, granted.PeriodFrames, fanDepth))
 		streams = append(streams, &streamRuntime{
 			stream: s,
 			stage:  stage,
@@ -362,7 +369,7 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 	// no client playing costs no per-period copy or channel extraction, and each
 	// period it gets is tagged with that session.
 	metered := audio.NewMeteredSource(base, hub.Meter(dev.Name, channels))
-	fanout, consumers := audio.NewFanout(metered, dev.Name, fanoutStreams(streams))
+	fanout, consumers := audio.NewFanout(metered, dev.Name, fanDepth, fanoutStreams(streams))
 	for i := range streams {
 		streams[i].src = audio.NewSelectingSource(consumers[i], channels, streams[i].stream.Channels)
 	}
@@ -400,10 +407,10 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 // device another process holds fails at once with ErrDeviceInUse and is retried,
 // then reported skipped, without parking the reconcile goroutine that runs this.
 //
-// step is the capture geometry ladder step to open at (see geometryLadder); 0 is
-// the library default. The retry budget applies at every step; a caller that
-// wants a fallback to a smaller step after it is spent does that itself (see
-// openAndStart).
+// step is the capture geometry ladder step to open at (see geometryLadder), or
+// geometryFloor for the library default. The retry budget applies at every
+// step; a caller that wants a fallback to a smaller step after it is spent does
+// that itself (see openAndStart).
 func openDeviceRetry(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error) {
 	const attempts = 5
 	const delay = 50 * time.Millisecond

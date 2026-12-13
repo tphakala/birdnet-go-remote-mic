@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -125,7 +126,7 @@ func TestShortfallsRaiseCapturePeriodStepByStep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		app, log, cancel := newTestAppliance(t)
 		defer shutdownApp(app, cancel)
-		fails := 8
+		fails := 6
 		app.open = fakeOpenerWith(log, func(rate, channels int) audio.Source {
 			if fails > 0 {
 				fails--
@@ -140,7 +141,7 @@ func TestShortfallsRaiseCapturePeriodStepByStep(t *testing.T) {
 		if s := app.devices["moth"].currentState(); s != mgmtserver.StateServing {
 			t.Fatalf("moth state = %s, want serving", s)
 		}
-		if got, want := log.stepsFor("moth"), []int{0, 0, 1, 1, 2, 2, 3, 3, 3}; !slices.Equal(got, want) {
+		if got, want := log.stepsFor("moth"), []int{0, 0, 1, 1, 2, 2, 2}; !slices.Equal(got, want) {
 			t.Errorf("open steps = %v, want %v", got, want)
 		}
 		if got := countGeometry(t, app, "moth", notify.KindOnset); got != 1 {
@@ -153,7 +154,7 @@ func TestShortfallsRaiseCapturePeriodStepByStep(t *testing.T) {
 		if !ok {
 			t.Fatal("no active capture-period condition at the top step")
 		}
-		if n.Severity != notify.SeverityWarning || !strings.Contains(n.Message, "40 ms period and 16 periods (640 ms buffer)") {
+		if n.Severity != notify.SeverityWarning || !strings.Contains(n.Message, "a 40 ms period and a buffer of at least 1000 ms") {
 			t.Errorf("condition = %q (%s), want a warning naming the top step", n.Message, n.Severity)
 		}
 		if got := countDown(t, app, "moth", notify.KindOnset); got != 1 {
@@ -186,7 +187,7 @@ func TestCapturePeriodStepTransitions(t *testing.T) {
 			h.wantSteps(0, 0, 1, 0)
 			h.wantGeometry(1, 1)
 		}, nil},
-		{"stable run resets from the middle step", func(h *geoHarness, _ *fakeHost) {
+		{"stable run resets from the top step", func(h *geoHarness, _ *fakeHost) {
 			for range 4 {
 				h.shortfall()
 			}
@@ -194,16 +195,6 @@ func TestCapturePeriodStepTransitions(t *testing.T) {
 			h.die(plain)
 			h.retry()
 			h.wantSteps(0, 0, 1, 1, 2, 0)
-			h.wantGeometry(1, 1)
-		}, nil},
-		{"stable run resets from the top step", func(h *geoHarness, _ *fakeHost) {
-			for range 6 {
-				h.shortfall()
-			}
-			runFor(h.t, h.app, hour61)
-			h.die(plain)
-			h.retry()
-			h.wantSteps(0, 0, 1, 1, 2, 2, 3, 0)
 			h.wantGeometry(1, 1)
 		}, nil},
 		{"stable run then a deliberate restart resets", func(h *geoHarness, _ *fakeHost) {
@@ -357,6 +348,18 @@ func failingStepOpener(next func(*config.Device, int, *levels.Hub) (*deviceRunti
 	}
 }
 
+// grantingOpener wraps a fake opener so a runtime opened at a ladder step in
+// grants reports that geometry as the driver's grant.
+func grantingOpener(next func(*config.Device, int, *levels.Hub) (*deviceRuntime, error), grants map[int]audio.Geometry) func(*config.Device, int, *levels.Hub) (*deviceRuntime, error) {
+	return func(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error) {
+		rt, err := next(dev, step, hub)
+		if err == nil {
+			rt.geometry = grants[step]
+		}
+		return rt, err
+	}
+}
+
 // TestEscalatedOpenFailureFallsBack pins that an escalated open the driver
 // refuses goes back to the last step that worked, without skipping the device
 // and without asking for the refused step again, while busy and gone errors
@@ -394,7 +397,7 @@ func TestEscalatedOpenFailureFallsBack(t *testing.T) {
 						t.Fatalf("state = %s, want serving after the fallback", s)
 					}
 					n, ok := activeGeometry(t, app, "moth")
-					if !ok || !strings.Contains(n.Message, "20 ms period and 8 periods") {
+					if !ok || !strings.Contains(n.Message, "a 40 ms period and a buffer of at least 500 ms") {
 						t.Errorf("condition = %q, %v; want it to name the step that opened", n.Message, ok)
 					}
 					if st := app.geometry["moth"]; st == nil || st.ceiling != 1 {
@@ -409,7 +412,7 @@ func TestEscalatedOpenFailureFallsBack(t *testing.T) {
 				if s := app.devices["moth"].currentState(); s != mgmtserver.StateSkipped {
 					t.Errorf("state = %s, want skipped as before escalation", s)
 				}
-				if st := app.geometry["moth"]; st == nil || st.step != 2 || st.ceiling != 3 {
+				if st := app.geometry["moth"]; st == nil || st.step != 2 || st.ceiling != 2 {
 					t.Errorf("geometry state = %+v, want step 2 with the ceiling untouched", st)
 				}
 			})
@@ -446,35 +449,147 @@ func TestEscalatedOpenFailureDownToDefaultClearsCondition(t *testing.T) {
 	})
 }
 
+// TestStepZeroRefusalOpensAtLibraryDefault pins the floor below step 0: a
+// driver that refuses step 0's buffer outright still gets an open with the
+// capture library's default, per open and never remembered, so the next open
+// asks for step 0 again; a failure that is not a refusal gets no such open; and
+// a floor run neither escalates nor leaves the capture-period warning up.
+func TestStepZeroRefusalOpensAtLibraryDefault(t *testing.T) {
+	refused := &capture.GeometryError{Rate: 48000, PeriodFrames: 960, Err: syscall.ENOMEM}
+	eio := fmt.Errorf("open capture: %w", syscall.EIO)
+	cases := []struct {
+		name string
+		run  func(h *geoHarness, failAt map[int]error, logBuf *bytes.Buffer)
+	}{
+		{"refused at step 0 opens at the floor and stays at step 0", func(h *geoHarness, failAt map[int]error, logBuf *bytes.Buffer) {
+			t := h.t
+			failAt[0] = refused
+			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
+			if s := h.app.devices["moth"].currentState(); s != mgmtserver.StateServing {
+				t.Fatalf("state = %s, want serving at the library default", s)
+			}
+			if got := logBuf.String(); !strings.Contains(got, "the driver refused a 20 ms period and a buffer of at least 500 ms") ||
+				!strings.Contains(got, "opened with the capture library's default") {
+				t.Errorf("log = %q, want it to name the refused buffer and the library default", got)
+			}
+			h.shortfall()
+			h.shortfall()
+			h.wantSteps(0, geometryFloor, 0, geometryFloor, 0, geometryFloor)
+			h.wantGeometry(0, 0)
+			if st := h.app.geometry["moth"]; st != nil {
+				t.Errorf("geometry state = %+v, want none for floor runs", st)
+			}
+		}},
+		{"a failure that is not a refusal gets no floor open", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
+			t := h.t
+			failAt[0] = eio
+			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
+			h.wantSteps(0)
+			if s := h.app.devices["moth"].currentState(); s != mgmtserver.StateSkipped {
+				t.Errorf("state = %s, want skipped", s)
+			}
+		}},
+		{"a file device gets no floor open", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
+			t := h.t
+			failAt[0] = refused
+			d := mothDevice()
+			d.Device = "file:/nonexistent/moth.wav"
+			h.app.reconcile(&config.Config{Devices: []config.Device{d}})
+			h.wantSteps(0)
+			if s := h.app.devices["moth"].currentState(); s != mgmtserver.StateSkipped {
+				t.Errorf("state = %s, want skipped", s)
+			}
+		}},
+		{"refused down from an escalated step opens at the floor and clears", func(h *geoHarness, failAt map[int]error, _ *bytes.Buffer) {
+			t := h.t
+			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
+			h.shortfall()
+			h.shortfall()
+			h.wantGeometry(1, 0)
+			failAt[1], failAt[0] = refused, refused
+			h.die(errors.New("alsa: read failed"))
+			h.retry()
+			h.wantSteps(0, 0, 1, 1, 0, geometryFloor)
+			if s := h.app.devices["moth"].currentState(); s != mgmtserver.StateServing {
+				t.Fatalf("state = %s, want serving at the library default", s)
+			}
+			h.wantGeometry(1, 1)
+			if st := h.app.geometry["moth"]; st == nil || st.ceiling != 0 {
+				t.Errorf("geometry state = %+v, want the ceiling at 0", st)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logBuf := captureLog(t)
+			synctest.Test(t, func(t *testing.T) {
+				app, log, cancel := newTestAppliance(t)
+				defer shutdownApp(app, cancel)
+				failAt := map[int]error{}
+				app.open = failingStepOpener(app.open, log, func(step int) error { return failAt[step] })
+				withHost(app, &fakeHost{devs: []audio.Hardware{{ID: idMoth, HWAddr: addrHW3, IDStable: true}}})
+				tc.run(&geoHarness{t: t, app: app, log: log, name: mothDevice().Name}, failAt, logBuf)
+			})
+		})
+	}
+}
+
 // TestCapturePeriodConditionAndLogNameGrantedGeometry pins that the capture log
 // line and the condition report what the driver granted, not what the ladder
-// asked for, and that step 0 keeps its log line without a period suffix.
+// asked for: at the default step too, with a note when the driver allowed less
+// buffer than asked for, while a source that reports no geometry adds nothing.
 func TestCapturePeriodConditionAndLogNameGrantedGeometry(t *testing.T) {
-	logBuf := captureLog(t)
-	synctest.Test(t, func(t *testing.T) {
-		h, _, stop := newGeoHarness(t, new(mothDevice()))
-		defer stop()
-		if got := logBuf.String(); !strings.Contains(got, `capture "moth"`) || strings.Contains(got, ", period ") {
-			t.Fatalf("step 0 log = %q, want a capture line without a period suffix", got)
-		}
-		next := h.app.open
-		h.app.open = func(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error) {
-			rt, err := next(dev, step, hub)
-			if err == nil && step == 1 {
-				// The driver moved the requested 20 ms x 8 to 40 ms x 8.
-				rt.geometry = audio.Geometry{PeriodFrames: 1920, Periods: 8}
+	defaults := []struct {
+		name    string
+		granted audio.Geometry
+		want    string
+	}{
+		{"full grant", audio.Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, "serving /m, period 960 frames x 25 (20 ms, 500 ms buffer)\n"},
+		{"short grant", audio.Geometry{PeriodFrames: 960, Periods: 8}, "serving /m, period 960 frames x 8 (20 ms, 160 ms buffer), less than the 500 ms buffer asked for\n"},
+	}
+	for _, tc := range defaults {
+		t.Run(tc.name, func(t *testing.T) {
+			logBuf := captureLog(t)
+			synctest.Test(t, func(t *testing.T) {
+				app, _, cancel := newTestAppliance(t)
+				defer shutdownApp(app, cancel)
+				app.open = grantingOpener(app.open, map[int]audio.Geometry{0: tc.granted})
+				cfg := mothDevice()
+				withHost(app, &fakeHost{devs: []audio.Hardware{{ID: cfg.Device, HWAddr: addrHW3, IDStable: true}}})
+				app.reconcile(&config.Config{Devices: []config.Device{cfg}})
+				if got := logBuf.String(); !strings.Contains(got, tc.want) {
+					t.Errorf("step 0 log = %q, want it to end the capture line with %q", got, tc.want)
+				}
+			})
+		})
+	}
+	t.Run("escalated", func(t *testing.T) {
+		logBuf := captureLog(t)
+		synctest.Test(t, func(t *testing.T) {
+			h, _, stop := newGeoHarness(t, new(mothDevice()))
+			defer stop()
+			if got := logBuf.String(); !strings.Contains(got, `capture "moth"`) || strings.Contains(got, ", period ") {
+				t.Fatalf("log = %q, want a capture line without a period suffix for a source that reports no geometry", got)
 			}
-			return rt, err
-		}
-		h.shortfall()
-		h.shortfall()
-		if got := logBuf.String(); !strings.Contains(got, "period 1920 frames x 8") {
-			t.Errorf("log = %q, want the granted period 1920 frames x 8", got)
-		}
-		n, ok := activeGeometry(t, h.app, "moth")
-		if !ok || !strings.Contains(n.Message, "40 ms period and 8 periods (320 ms buffer)") {
-			t.Errorf("condition = %q, %v; want the granted 40 ms x 8", n.Message, ok)
-		}
+			// The driver granted step 0 only 8 periods, and step 1's 40 ms period
+			// with only 8 periods.
+			h.app.open = grantingOpener(h.app.open, map[int]audio.Geometry{
+				0: {PeriodFrames: 960, Periods: 8},
+				1: {PeriodFrames: 1920, Periods: 8},
+			})
+			h.shortfall()
+			h.shortfall()
+			if got := logBuf.String(); !strings.Contains(got, "fell short of its sample rate 2 times at a 20 ms period and 8 periods (160 ms buffer)") {
+				t.Errorf("log = %q, want the shortfall line to name the granted 20 ms x 8", got)
+			}
+			if got := logBuf.String(); !strings.Contains(got, "period 1920 frames x 8") {
+				t.Errorf("log = %q, want the granted period 1920 frames x 8", got)
+			}
+			n, ok := activeGeometry(t, h.app, "moth")
+			if !ok || !strings.Contains(n.Message, "40 ms period and 8 periods (320 ms buffer)") {
+				t.Errorf("condition = %q, %v; want the granted 40 ms x 8", n.Message, ok)
+			}
+		})
 	})
 }
 
@@ -515,14 +630,8 @@ func TestFallbackLogNamesGrantedGeometry(t *testing.T) {
 			}
 			return nil
 		})
-		h.app.open = func(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error) {
-			rt, err := next(dev, step, hub)
-			if err == nil && step == 1 {
-				// The driver moved the requested 20 ms x 8 to 40 ms x 8.
-				rt.geometry = audio.Geometry{PeriodFrames: 1920, Periods: 8}
-			}
-			return rt, err
-		}
+		// The driver granted step 1's 40 ms period with only 8 periods.
+		h.app.open = grantingOpener(next, map[int]audio.Geometry{1: {PeriodFrames: 1920, Periods: 8}})
 		for range 4 {
 			h.shortfall()
 		}
@@ -531,6 +640,25 @@ func TestFallbackLogNamesGrantedGeometry(t *testing.T) {
 			t.Errorf("log = %q, want the fallback line to name the granted 40 ms x 8", got)
 		}
 	})
+}
+
+// TestDescribeGeometry pins the three shapes a geometry is worded in.
+func TestDescribeGeometry(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		g    audio.Geometry
+		want string
+	}{
+		{"grant sums the buffer from frames", audio.Geometry{PeriodFrames: 1024, Periods: 24}, "a 21 ms period and 24 periods (512 ms buffer)"},
+		{"request names the buffer target", audio.Geometry{PeriodFrames: 1920, BufferFrames: 24000}, "a 40 ms period and a buffer of at least 500 ms"},
+		{"zero is the library default", audio.Geometry{}, "the capture library's default (a 20 ms period and 4 periods)"},
+	}
+	for _, tc := range cases {
+		if got := describeGeometry(tc.g, 48000); got != tc.want {
+			t.Errorf("%s: describeGeometry(%+v) = %q, want %q", tc.name, tc.g, got, tc.want)
+		}
+	}
 }
 
 // TestGeometryRefused pins which open errors count as the driver refusing a
@@ -581,11 +709,11 @@ func TestTransientEscalatedOpenFailureDoesNotPinCeiling(t *testing.T) {
 		if s := h.app.devices["moth"].currentState(); s != mgmtserver.StateServing {
 			t.Fatalf("state = %s, want serving after the fallback", s)
 		}
-		if st := h.app.geometry["moth"]; st == nil || st.step != 2 || st.ceiling != 3 {
+		if st := h.app.geometry["moth"]; st == nil || st.step != 2 || st.ceiling != 2 {
 			t.Errorf("geometry state = %+v, want step 2 and the ceiling untouched", st)
 		}
 		n, ok := activeGeometry(t, h.app, "moth")
-		if !ok || !strings.Contains(n.Message, "20 ms period and 8 periods") {
+		if !ok || !strings.Contains(n.Message, "a 40 ms period and a buffer of at least 500 ms") {
 			t.Errorf("condition = %q, %v; want it untouched at step 1", n.Message, ok)
 		}
 		h.wantGeometry(1, 0)
@@ -594,43 +722,10 @@ func TestTransientEscalatedOpenFailureDoesNotPinCeiling(t *testing.T) {
 		h.retry()
 		h.wantSteps(0, 0, 1, 1, 2, 1, 2)
 		n, ok = activeGeometry(t, h.app, "moth")
-		if !ok || !strings.Contains(n.Message, "40 ms period and 8 periods") {
+		if !ok || !strings.Contains(n.Message, "a 40 ms period and a buffer of at least 1000 ms") {
 			t.Errorf("condition = %q, %v; want step 2 once it opened", n.Message, ok)
 		}
 		h.wantGeometry(1, 0)
-	})
-}
-
-// TestRefusedAboveTransientFallbackSetsCeilingBelowRefusal pins the ceiling
-// bookkeeping when one fallback chain mixes errors: step 3 is refused and step
-// 2 fails transiently, so the device serves at step 1 but the ceiling only
-// drops to 2 (below the refusal, not to the step that opened).
-func TestRefusedAboveTransientFallbackSetsCeilingBelowRefusal(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h, _, stop := newGeoHarness(t, new(mothDevice()))
-		defer stop()
-		armed := false
-		h.app.open = failingStepOpener(h.app.open, h.log, func(step int) error {
-			switch {
-			case armed && step == 3:
-				return fmt.Errorf("alsa: HW_PARAMS: %w", syscall.ENOMEM)
-			case armed && step == 2:
-				return fmt.Errorf("open capture: %w", syscall.EIO)
-			}
-			return nil
-		})
-		for range 5 {
-			h.shortfall()
-		}
-		armed = true
-		h.shortfall()
-		h.wantSteps(0, 0, 1, 1, 2, 2, 3, 2, 1)
-		if s := h.app.devices["moth"].currentState(); s != mgmtserver.StateServing {
-			t.Fatalf("state = %s, want serving at step 1", s)
-		}
-		if st := h.app.geometry["moth"]; st == nil || st.ceiling != 2 || st.step != 2 {
-			t.Errorf("geometry state = %+v, want step 2 and ceiling 2", st)
-		}
 	})
 }
 
@@ -648,7 +743,7 @@ func TestFallbackToDefaultClearsCondition(t *testing.T) {
 		wantMsg               string
 	}{
 		{"refused then transient", enomem, eio, 1, 1, "did not open this time"},
-		{"transient then transient", eio, eio, 2, 3, "did not open this time"},
+		{"transient then transient", eio, eio, 2, 2, "did not open this time"},
 		{"refused down to the default", enomem, enomem, 0, 0, "driver refused"},
 	}
 	for _, tc := range cases {
@@ -806,7 +901,7 @@ func TestRunEndedLogNamesOpenedGeometry(t *testing.T) {
 		h.wantSteps(0, 0, 1, 1, 2, 1)
 		runFor(t, h.app, hour61)
 		h.die(errors.New("alsa: read failed"))
-		if got := logBuf.String(); !strings.Contains(got, "at a 20 ms period and 8 periods (160 ms buffer); its next open uses the default") {
+		if got := logBuf.String(); !strings.Contains(got, "at a 40 ms period and a buffer of at least 500 ms; its next open uses the default") {
 			t.Errorf("log = %q, want the reset line to name the step 1 geometry the run served at", got)
 		}
 	})
@@ -830,7 +925,7 @@ func TestTransientFallbackLeavesConditionAtEscalatedStep(t *testing.T) {
 			h.shortfall()
 		}
 		n, ok := activeGeometry(t, h.app, "moth")
-		if !ok || !strings.Contains(n.Message, "40 ms period and 8 periods") {
+		if !ok || !strings.Contains(n.Message, "a 40 ms period and a buffer of at least 1000 ms") {
 			t.Fatalf("condition = %q, %v; want step 2 before the fallback", n.Message, ok)
 		}
 		armed = true
@@ -838,7 +933,7 @@ func TestTransientFallbackLeavesConditionAtEscalatedStep(t *testing.T) {
 		h.retry()
 		h.wantSteps(0, 0, 1, 1, 2, 2, 1)
 		n, ok = activeGeometry(t, h.app, "moth")
-		if !ok || !strings.Contains(n.Message, "40 ms period and 8 periods") {
+		if !ok || !strings.Contains(n.Message, "a 40 ms period and a buffer of at least 1000 ms") {
 			t.Errorf("condition = %q, %v; want it left at step 2", n.Message, ok)
 		}
 	})

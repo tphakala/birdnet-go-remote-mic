@@ -4,16 +4,55 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// fanoutBuffer is the per-consumer period queue depth. A consumer whose pipeline
-// falls behind fills its queue and then drops whole periods rather than stalling
-// the shared reader; a small depth keeps latency low while smoothing a brief
-// scheduling hiccup.
+// fanoutBuffer is the per-consumer period queue depth for a source that reports
+// no capture geometry (a file source, a fake), and the minimum depth for any
+// source. A consumer whose pipeline falls behind fills its queue and then drops
+// whole periods rather than stalling the shared reader.
 const fanoutBuffer = 8
+
+const (
+	// fanoutSlack is the queue time kept beyond the capture ring, for the brief
+	// scheduling hiccups the old fixed depth (8 periods of 20 ms) smoothed.
+	fanoutSlack = 160 * time.Millisecond
+	// fanoutMaxSpan bounds the queue time, so a driver that misreports a huge
+	// ring cannot make every consumer queue unbounded.
+	fanoutMaxSpan = 2 * time.Second
+	// fanoutMaxDepth bounds the queue in periods, since a channel allocates
+	// every slot up front: a driver that reports a tiny period would otherwise
+	// get millions of slots within fanoutMaxSpan.
+	fanoutMaxDepth = 1024
+)
+
+// FanoutDepth returns the per-consumer period queue depth for a capture that
+// granted g at rate: room for the whole capture ring plus fanoutSlack, capped
+// at fanoutMaxSpan and fanoutMaxDepth, and never below fanoutBuffer. A capture
+// that resumes after a stall shorter than its ring delivers the backlog back to
+// back, and within those caps a queue this deep takes it without dropping a
+// period. A rate above math.MaxInt32 is counted as math.MaxInt32, so for such
+// a rate the caps come out shorter. A geometry the source could not report
+// gives fanoutBuffer.
+func FanoutDepth(g Geometry, rate int) int {
+	if g.PeriodFrames <= 0 || g.Periods <= 0 || rate <= 0 {
+		return fanoutBuffer
+	}
+	// int64 throughout, with the rate bounded so the frame counts below cannot
+	// overflow: a misreported geometry must not wrap, on 32-bit arm or not.
+	r := min(int64(rate), math.MaxInt32)
+	frames := func(d time.Duration) int64 { return r * int64(d) / int64(time.Second) }
+	pf, maxSpan := int64(g.PeriodFrames), frames(fanoutMaxSpan)
+	span := min(min(g.RingFrames(), maxSpan)+frames(fanoutSlack), maxSpan)
+	depth := span / pf
+	if span%pf != 0 {
+		depth++
+	}
+	return int(min(max(depth, fanoutBuffer), fanoutMaxDepth))
+}
 
 // Fanout reads periods from one upstream Source on a single goroutine and
 // distributes each to N downstream consumers, so one exclusive capture can feed
@@ -81,9 +120,14 @@ type FanoutStream struct {
 // NewFanout builds a Fanout over src (typically a metered base capture, so every
 // channel is metered once here) with one consumer per entry in streams. It
 // returns the Fanout and the consumer Sources in the same order. name labels
-// drop logs. The consumers are ready to read immediately; they block until Run
-// starts feeding them.
-func NewFanout(src Source, name string, streams []FanoutStream) (*Fanout, []Source) {
+// drop logs, and depth is each consumer's period queue depth (see FanoutDepth;
+// below 1 it falls back to fanoutBuffer, since an unbuffered queue would drop
+// every period). The consumers are ready to read immediately; they block until
+// Run starts feeding them.
+func NewFanout(src Source, name string, depth int, streams []FanoutStream) (*Fanout, []Source) {
+	if depth < 1 {
+		depth = fanoutBuffer
+	}
 	rate, channels := src.Negotiated()
 	consumers := make([]*fanoutConsumer, len(streams))
 	out := make([]Source, len(streams))
@@ -91,7 +135,7 @@ func NewFanout(src Source, name string, streams []FanoutStream) (*Fanout, []Sour
 		c := &fanoutConsumer{
 			rate:     rate,
 			channels: channels,
-			ch:       make(chan Period, fanoutBuffer),
+			ch:       make(chan Period, depth),
 			dropped:  st.Dropped,
 			gate:     st.Gate,
 		}
@@ -170,7 +214,9 @@ func (f *Fanout) distribute(p Period) {
 			// Stamped before the copy, so a large ultrasonic period's copy does
 			// not delay its capture time. An upstream that already stamped the
 			// period knows its capture time better than this read does, so its
-			// stamp is kept (as pipeline.Gate keeps it).
+			// stamp is kept (as pipeline.Gate keeps it). A backlog read after a
+			// stall is stamped late by up to the ring length; the capture cannot
+			// report when queued frames were captured (tphakala/go-audio-capture#46).
 			captured := p.Captured
 			if captured.IsZero() {
 				captured = time.Now()

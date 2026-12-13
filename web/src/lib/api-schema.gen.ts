@@ -523,13 +523,13 @@ export interface components {
             /** @description Hardware capture sample format the device negotiated, as a short token (s16, s24_le, s24_3le, or s32). Absent unless the device opened. The stream is always delivered as S16LE, so a wider capture format means the audio is downconverted to 16-bit; this surfaces that reduction. */
             negotiatedFormat?: string;
             /**
-             * @description Frames per capture period that the driver granted when the device last opened. Present together with periods, and only for a device that opened with a capture that reports its geometry. The default is about 20 ms of audio; a device that keeps falling short of its sample rate is reopened with a larger period (up to 40 ms), so the value can change when the device reopens. Divide by negotiatedRate for the period length.
+             * @description Frames per capture period that the driver granted when the device last opened. Present together with periods, and only for a device that opened with a capture that reports its geometry. The appliance asks for about 20 ms periods; a device that keeps falling short of its sample rate is reopened with 40 ms periods, so the value can change when the device reopens. Divide by negotiatedRate for the period length.
              * @example 960
              */
             periodFrames?: number;
             /**
-             * @description Number of capture periods in the device's capture buffer, as the driver granted when the device last opened: 4 by default, up to 16 after repeated shortfalls. Present together with periodFrames; the buffer holds periodFrames times periods frames.
-             * @example 4
+             * @description Number of capture periods in the device's capture buffer, as the driver granted when the device last opened. The appliance asks for a buffer of at least 500 ms, and up to 1 s after repeated shortfalls; a driver that allows less grants fewer periods and the device opens with them. Present together with periodFrames; the buffer holds periodFrames times periods frames.
+             * @example 25
              */
             periods?: number;
             /** @description Whether at least one RTSP client is playing one of this device's streams. Always false for skipped or failed devices. */

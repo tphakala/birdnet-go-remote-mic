@@ -4,6 +4,7 @@ package audio
 
 import (
 	"io"
+	"math"
 	"time"
 )
 
@@ -89,10 +90,32 @@ func lostFrames(src Source) uint64 {
 // Geometry is a requested capture period geometry. The zero value asks for the
 // library default (20 ms x 4 on Linux); non-zero values are targets the driver
 // may move to the nearest geometry it accepts, so read the granted values back
-// with NegotiatedGeometry.
+// with NegotiatedGeometry. A request may set PeriodFrames and BufferFrames and
+// leave Periods zero: the library then derives the period count from the
+// granted period, with Periods as a floor. BufferFrames is a minimum the driver
+// may shorten, and the open still succeeds with the largest buffer it allows.
+// In a granted geometry, BufferFrames is the buffer the driver allocated.
 type Geometry struct {
 	PeriodFrames int // frames per period
 	Periods      int // periods in the ring buffer
+	BufferFrames int // ring buffer frames; a request asks for at least this many
+}
+
+// RingFrames returns the frames a granted geometry's ring holds: BufferFrames,
+// or PeriodFrames times Periods for a source that reports only those (a fake).
+// A non-positive field counts as zero, and the product saturates at
+// math.MaxInt64 rather than wrap, so a misreported geometry cannot give a
+// negative or a small ring.
+func (g Geometry) RingFrames() int64 {
+	ring := max(int64(g.BufferFrames), 0)
+	if g.PeriodFrames > 0 && g.Periods > 0 {
+		pf, n := int64(g.PeriodFrames), int64(g.Periods)
+		if pf > math.MaxInt64/n {
+			return math.MaxInt64
+		}
+		ring = max(ring, pf*n)
+	}
+	return ring
 }
 
 // geometryReporter is implemented by a Source that knows the capture period

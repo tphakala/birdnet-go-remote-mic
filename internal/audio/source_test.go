@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"testing"
 )
 
@@ -30,5 +31,27 @@ func TestFakeSourceDelivers(t *testing.T) {
 	}
 	if err := src.Close(); err != nil {
 		t.Errorf("Close = %v", err)
+	}
+}
+
+func TestGeometryRingFrames(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		g    Geometry
+		want int64
+	}{
+		{"a buffer longer than period x count wins", Geometry{PeriodFrames: 960, Periods: 4, BufferFrames: 24000}, 24000},
+		{"only period x count reported", Geometry{PeriodFrames: 960, Periods: 25}, 24000},
+		{"negative fields count as zero", Geometry{PeriodFrames: -10, Periods: -10, BufferFrames: -5}, 0},
+	}
+	for _, tc := range cases {
+		if got := tc.g.RingFrames(); got != tc.want {
+			t.Errorf("%s: RingFrames(%+v) = %d, want %d", tc.name, tc.g, got, tc.want)
+		}
+	}
+	// On a 64-bit int the product overflows int64; it must saturate, not wrap.
+	if got := (Geometry{PeriodFrames: math.MaxInt, Periods: 2}).RingFrames(); got < int64(math.MaxInt) {
+		t.Errorf("RingFrames(MaxInt x 2) = %d, want at least %d (no wrap)", got, int64(math.MaxInt))
 	}
 }

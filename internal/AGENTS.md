@@ -13,7 +13,10 @@ not break.
   stable USB identity, not ALSA card index. `fanout.go` splits one capture
   into per-stream channel subsets. `OpenCaptureAt` takes a `Geometry`; zero
   means the library default period, and `NegotiatedGeometry` reads what the
-  driver granted.
+  driver granted. `Geometry.BufferFrames` is a minimum the driver may
+  shorten; the appliance asks for 500 ms (`cmd/remotemic/geometry.go`), and
+  the fan-out and subscriber queues are sized from the granted ring
+  (`FanoutDepth`, `pipeline.BurstFrames`).
 - `filesource`: an `audio.Source` that plays a FLAC, Opus or WAV file, or a
   directory of them in name order (re-listed every pass, not recursive), in a
   loop, standing in for a sound card (platform-neutral; `cmd/remotemic` opens

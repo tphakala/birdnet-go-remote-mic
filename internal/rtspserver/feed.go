@@ -24,11 +24,19 @@ const (
 	// a runaway reconnect loop. A constant: config is additive-only, so a setting
 	// can be added later if someone needs one.
 	maxClients = 8
-	// subQueueDepth is the frames queued per subscriber: 1.28 s of Opus (20 ms
-	// frames), and up to 1.28 s of PCM (20 ms frames; less where the 15360-byte
-	// L16 cap shortens them: 10 ms at 384 kHz stereo, 2.5 ms at 384 kHz with
-	// eight channels, so as little as 0.16 s).
+	// subQueueDepth is the default and the minimum frames queued per
+	// subscriber: 1.28 s of Opus or of 20 ms PCM frames. The appliance raises a
+	// stream's depth (NewFeedDepth) to hold the frames its stage makes from a
+	// full capture backlog (pipeline.BurstFrames), which matters where the
+	// 15360-byte L16 cap shortens PCM frames (2.5 ms at 384 kHz with eight
+	// channels).
 	subQueueDepth = 64
+	// maxSubQueueDepth caps a subscriber queue, bounding the memory a stalled
+	// client holds (512 frames of 15360 bytes is about 7.9 MB). It fits every
+	// geometry the appliance asks for; a driver that grants a longer ring than
+	// asked, or rounds to an odd period, can need more, and a slow subscriber
+	// then drops part of a burst, counted as dropped frames.
+	maxSubQueueDepth = 512
 )
 
 // FrameFeed is how the server attaches a playing client to a track's media.
@@ -54,6 +62,7 @@ type Feed struct {
 	snap      atomic.Pointer[feedSnap] // Push, Session and Clients read it in one load
 	done      chan struct{}            // closed by Close: the device is gone
 	closeOnce sync.Once
+	depth     int // each subscriber's queue capacity; never changes
 }
 
 // feedSnap is the immutable state Push and Session read: the play session and
@@ -66,9 +75,13 @@ type feedSnap struct {
 	subs  []*Sub // never mutated after publication
 }
 
-// NewFeed returns a Feed with no subscribers.
-func NewFeed() *Feed {
-	f := &Feed{done: make(chan struct{})}
+// NewFeed returns a Feed with no subscribers and the default queue depth.
+func NewFeed() *Feed { return NewFeedDepth(subQueueDepth) }
+
+// NewFeedDepth returns a Feed with no subscribers whose subscribers each queue
+// up to depth frames, clamped to [subQueueDepth, maxSubQueueDepth].
+func NewFeedDepth(depth int) *Feed {
+	f := &Feed{done: make(chan struct{}), depth: max(subQueueDepth, min(depth, maxSubQueueDepth))}
 	f.snap.Store(&feedSnap{})
 	return f
 }
@@ -102,7 +115,7 @@ func (f *Feed) Subscribe() (Subscription, error) {
 	if len(old.subs) >= maxClients {
 		return nil, ErrTooManyClients
 	}
-	s := &Sub{feed: f, ch: make(chan pipeline.Frame, subQueueDepth)}
+	s := &Sub{feed: f, ch: make(chan pipeline.Frame, f.depth)}
 	next := &feedSnap{epoch: old.epoch, subs: slices.Concat(old.subs, []*Sub{s})}
 	if len(old.subs) == 0 {
 		next.epoch++
