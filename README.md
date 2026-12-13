@@ -691,11 +691,11 @@ For a local end-to-end check without hardware, use the ALSA loopback
 - Each device captures with a 20 ms period and asks for a buffer of at least
   500 ms; a driver that allows less grants fewer periods, and the Dashboard
   shows what it granted. If the driver refuses the 500 ms buffer outright,
-  that open uses the capture library's 80 ms default.
+  that open uses the capture library's 80 ms default, and the device is not escalated from there; its next open asks for the larger buffer again.
 - A device that keeps falling short of its sample rate (the capture
   library's shortfall check) is reopened with a 40 ms period, then with a
   40 ms period and a 1 s buffer, after two shortfalls at each size. The
-  shortfall check spans 20 buffers of audio, so each step takes longer to
+  shortfall check spans 20 buffers of audio (at least 2 s), so each step takes longer to
   detect with a larger buffer. A warning notification names the size in use,
   and it adds latency. The
   notification clears as soon as an open lands at the default period, or once a

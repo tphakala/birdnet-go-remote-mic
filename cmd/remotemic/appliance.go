@@ -728,8 +728,9 @@ func (a *appliance) openAndStart(dev *config.Device) *deviceRuntime {
 	// A driver that refuses step 0's buffer outright (it cannot allocate the
 	// ring) still gets an open with the library's own default, so asking for a
 	// larger buffer never makes a device less available than before. It is
-	// per open, not remembered, so the next open asks for step 0 again and the
-	// device takes the larger buffer once the driver can allocate it.
+	// per open, not remembered, so the next open asks for the step in state
+	// again (step 0 unless the device had escalated) and the device takes the
+	// larger buffer once the driver can allocate it.
 	if err != nil && step == 0 && !virtual && geometryRefused(err) {
 		refusal := err
 		step = geometryFloor

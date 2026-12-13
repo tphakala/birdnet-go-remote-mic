@@ -37,7 +37,10 @@ var geometryLadder = [...]struct {
 
 // geometryFloor is the step of an open with the capture library's own default
 // geometry (the zero Geometry, 20 ms x 4), used only for the one open after
-// the driver refused step 0's buffer.
+// the driver refused step 0's buffer. A run opened there is not escalated
+// (geometryShortfall counts only a run at the step in state), and the floor
+// is not remembered: the next open asks for the step in state again, which is
+// step 0 unless the device had escalated.
 const geometryFloor = -1
 
 const (

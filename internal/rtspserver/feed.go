@@ -33,9 +33,9 @@ const (
 	subQueueDepth = 64
 	// maxSubQueueDepth caps a subscriber queue, bounding the memory a stalled
 	// client holds (512 frames of 15360 bytes is about 7.9 MB). It fits every
-	// geometry the appliance asks for; a driver that rounds to an odd period
-	// can need more, and a slow subscriber then drops part of a burst, counted
-	// as dropped frames.
+	// geometry the appliance asks for; a driver that grants a longer ring than
+	// asked, or rounds to an odd period, can need more, and a slow subscriber
+	// then drops part of a burst, counted as dropped frames.
 	maxSubQueueDepth = 512
 )
 
