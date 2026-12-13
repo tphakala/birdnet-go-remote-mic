@@ -233,24 +233,41 @@ func TestApplyRescansForThreadsStartedMidScan(t *testing.T) {
 
 func TestApplyRescansAfterThreadExits(t *testing.T) {
 	t.Parallel()
-	f := &fakeThreads{attrs: map[int]unix.SchedAttr{1: policyOf(unix.SCHED_BATCH), 2: normal(0)}}
-	// Read in a pass that switches nothing else, tid 2 starts tid 3 on the
-	// old policy and exits, after that pass listed the threads.
-	f.onGet = func(f *fakeThreads, tid int) {
-		if tid == 2 {
-			delete(f.attrs, 2)
-			f.attrs[3] = normal(0)
-		}
-	}
-	res, err := apply(f.sys(), maxPasses)
-	if err != nil {
-		t.Fatalf("apply: %v", err)
-	}
-	if got := f.attrs[3].Policy; got != unix.SCHED_BATCH {
-		t.Errorf("tid 3 policy %d, want SCHED_BATCH", got)
-	}
-	if want := (Result{Switched: 1, AlreadyBatch: 1, Passes: 3}); res != want {
-		t.Errorf("result %+v, want %+v", res, want)
+	// In a pass that switches nothing else, tid 2 starts tid 3 on the old
+	// policy and exits, after that pass listed the threads: before it is
+	// read (get sees ESRCH) or between its read and its switch (set does).
+	for _, tc := range []struct {
+		name       string
+		exitOnRead bool
+	}{
+		{name: "exits before it is read", exitOnRead: true},
+		{name: "exits before it is switched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeThreads{attrs: map[int]unix.SchedAttr{1: policyOf(unix.SCHED_BATCH), 2: normal(0)}}
+			if !tc.exitOnRead {
+				f.fail = map[int]error{2: unix.ESRCH}
+			}
+			f.onGet = func(f *fakeThreads, tid int) {
+				if tid == 2 {
+					if tc.exitOnRead {
+						delete(f.attrs, 2)
+					}
+					f.attrs[3] = normal(0)
+				}
+			}
+			res, err := apply(f.sys(), maxPasses)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if got := f.attrs[3].Policy; got != unix.SCHED_BATCH {
+				t.Errorf("tid 3 policy %d, want SCHED_BATCH", got)
+			}
+			if want := (Result{Switched: 1, AlreadyBatch: 1, Passes: 3}); res != want {
+				t.Errorf("result %+v, want %+v", res, want)
+			}
+		})
 	}
 }
 
