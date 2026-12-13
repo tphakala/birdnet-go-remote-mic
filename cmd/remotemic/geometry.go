@@ -25,8 +25,8 @@ import (
 // target (half the wakeups, the same ring bytes), and step 2 doubles the
 // buffer target. The period stays at 40 ms or less because RTP packetization
 // is 20 ms (Opus frames and SDP ptime, internal/pipeline). The library's
-// shortfall check spans 20 buffers of audio, so it takes 10 s at step 0 and
-// 20 s at step 2.
+// shortfall check spans 20 buffers of audio (at least 2 s), so with the full
+// buffer granted it takes 10 s at step 0 and 20 s at step 2.
 var geometryLadder = [...]struct {
 	period, buffer time.Duration
 }{
