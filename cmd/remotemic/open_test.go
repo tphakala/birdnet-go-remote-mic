@@ -296,7 +296,9 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 		granted             audio.Geometry
 		wantFanout, wantSub int
 	}{
-		{"48 kHz opus mono", 48000, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 33, 64},
+		// 5 ms periods: Opus folds four into one frame, where PCM would emit one
+		// payload per period, so the subscriber depth pins the per-mode count.
+		{"48 kHz opus mono, short periods", 48000, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 240, Periods: 400, BufferFrames: 96000}, 400, 100},
 		{"384 kHz pcm 8 ch", 384000, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 264},
 	}
 	for _, tc := range cases {
