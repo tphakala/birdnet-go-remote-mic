@@ -134,7 +134,7 @@ func TestAppendFrameRejectsOutOfContract(t *testing.T) {
 // allocations process-wide.
 func TestAppendFrameAllocs(t *testing.T) {
 	s := rtpSender{pt: 96, ssrc: 42, startTS: 1000}
-	buf := make([]byte, 0, 4+rtp.HeaderSize+pipeline.MaxPacketBytes) // runWriter's starting size, writerBufInit
+	buf := make([]byte, 0, writerBufInit)
 	short := pipeline.Frame{Payload: payloadOf(2 * 15360), PacketBytes: 15360, PacketTicks: 3840}
 	out, _, ok := s.appendFrame(buf, &short)
 	if !ok {
