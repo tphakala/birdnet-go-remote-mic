@@ -688,7 +688,7 @@ For a local end-to-end check without hardware, use the ALSA loopback
   notification clears; only a save that changes the device's capture or
   stream settings clears it as soon as the device opens. A card-index device
   is not retried this way either.
-- Each device captures with a 60 ms period and asks for a buffer of at least
+- Each hardware device captures with a 60 ms period and asks for a buffer of at least
   500 ms; a driver may grant a nearby period, a driver that allows less
   buffer grants fewer periods, and the Dashboard shows what it granted. If
   that fails to open for a reason other than the device being busy, gone or
