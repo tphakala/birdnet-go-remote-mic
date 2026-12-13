@@ -624,6 +624,7 @@ func TestHostDropsOnsetAndClear(t *testing.T) {
 // steady exactly 0.3 frames/s (3 dropped per 10 s poll) never onsets, and the
 // next whole count per poll (4, 0.4 frames/s) does.
 func TestHostDropsRateBoundary(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		perPoll uint64
@@ -634,6 +635,7 @@ func TestHostDropsRateBoundary(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
 			rec := newRecPub()
 			c := newClk()
