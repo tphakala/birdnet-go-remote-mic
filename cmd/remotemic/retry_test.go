@@ -63,7 +63,7 @@ func failOpenTimes(app *appliance, log *fakeOpenLog, n int) {
 		if n > 0 {
 			n--
 			log.add("open:" + dev.Name + "@" + dev.Device)
-			return nil, errors.New("device or resource busy")
+			return nil, capture.ErrDeviceInUse
 		}
 		return next(dev, step, hub)
 	}
@@ -224,7 +224,7 @@ func TestRetryCauseSwitchKeepsOneCondition(t *testing.T) {
 					if fails > 0 && (!tc.diesFirst || opened) {
 						fails--
 						log.add("open:" + dev.Name + "@" + dev.Device)
-						return nil, errors.New("device or resource busy")
+						return nil, capture.ErrDeviceInUse
 					}
 					opened = true
 					return opener(dev, step, hub)
@@ -345,7 +345,7 @@ func TestRetryStopsWhenDeviceRemoved(t *testing.T) {
 		app.open = func(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error) {
 			if dev.Name == "moth" {
 				log.add("open:" + dev.Name + "@" + dev.Device)
-				return nil, errors.New("device or resource busy")
+				return nil, capture.ErrDeviceInUse
 			}
 			return next(dev, step, hub)
 		}
@@ -570,7 +570,7 @@ func TestRetryNewOutageIsLoggedFromItsFirstFailure(t *testing.T) {
 			if fails > 0 {
 				fails--
 				opLog.add("open:" + dev.Name + "@" + dev.Device)
-				return nil, errors.New("device or resource busy")
+				return nil, capture.ErrDeviceInUse
 			}
 			return opener(dev, step, hub)
 		}
@@ -682,7 +682,7 @@ func TestRetryConfigSaveRecoversRetryingDevice(t *testing.T) {
 				app.open = func(dev *config.Device, step int, hub *levels.Hub) (*deviceRuntime, error) {
 					if broken {
 						opLog.add("open:" + dev.Name + "@" + dev.Device)
-						return nil, errors.New("device or resource busy")
+						return nil, capture.ErrDeviceInUse
 					}
 					return next(dev, step, hub)
 				}

@@ -19,29 +19,34 @@ import (
 
 // geometryLadder is the capture geometries a device is opened with: step 0 is
 // the appliance default, and a device that keeps falling short of its sample
-// rate is reopened one step higher per geometryShortfalls shortfalls. Each step
-// asks for a period and a minimum buffer; the driver may grant a shorter buffer
-// and the open still succeeds. Step 1 doubles the period at the same buffer
-// target (half the wakeups, the same ring bytes), and step 2 doubles the
-// buffer target. The period stays at 40 ms or less because L16 RTP
-// packetization is 20 ms (SDP ptime, internal/pipeline). The library's
-// shortfall check spans 20 buffers of audio (at least 2 s), so with the full
-// buffer granted it takes 10 s at step 0 and 20 s at step 2.
+// rate is reopened one step higher after geometryShortfalls shortfalls. Each
+// step asks for a period and a minimum buffer; the driver may grant a nearby
+// period or a shorter buffer and the open still succeeds. Step 1 doubles the
+// buffer target at the same period. The period stays at 60 ms because Opus
+// packets are at most 60 ms (internal/pipeline) and the levels sampler's
+// 100 ms window (internal/levels/levels.go) must normally hold at least one
+// period. The library's shortfall check spans 20 buffers of audio (at least
+// 2 s), so with the full buffer granted (9 periods of 60 ms at step 0) it takes
+// about 10.8 s at step 0 and about 20 s at step 1.
 var geometryLadder = [...]struct {
 	period, buffer time.Duration
 }{
-	{20 * time.Millisecond, 500 * time.Millisecond},
-	{40 * time.Millisecond, 500 * time.Millisecond},
-	{40 * time.Millisecond, 1000 * time.Millisecond},
+	{60 * time.Millisecond, 500 * time.Millisecond},
+	{60 * time.Millisecond, 1000 * time.Millisecond},
 }
 
-// geometryFloor is the step of an open with the capture library's own default
-// geometry (the zero Geometry, 20 ms x 4), used only for the one open after
-// the driver refused step 0's buffer. A run opened there is not escalated
-// (geometryShortfall counts only a run at the step in state), and the floor
-// is not remembered: the next open asks for the step in state again, which is
-// step 0 unless the device had escalated.
-const geometryFloor = -1
+// geometryShortPeriod and geometryFloor are the steps below step 0 that one
+// open falls back to when step 0 fails (see openAndStart): first a 20 ms period
+// with the same 500 ms buffer target, then, if the driver refuses that too, the
+// capture library's own default geometry (the zero Geometry, 20 ms x 4). Both
+// are per open and never remembered: the next open asks for the step in state
+// again, which is step 0 unless the device had escalated. A run opened at
+// either is never escalated (geometryShortfall counts only a run opened at the
+// step in state).
+const (
+	geometryShortPeriod = -1
+	geometryFloor       = -2
+)
 
 const (
 	// geometryShortfalls is how many shortfalls at one step raise the next.
@@ -53,16 +58,23 @@ const (
 
 // geometryFor returns the capture geometry for ladder step at rate: the step's
 // period and buffer target in frames, with the period count left to the
-// library, or the zero Geometry (the library default) for geometryFloor. rate
-// is validated to 8000..384000, so the frame counts cannot overflow.
+// library; for geometryShortPeriod a 20 ms period with step 0's buffer target,
+// and for geometryFloor the zero Geometry (the library default). rate is
+// validated to 8000..384000, so the frame counts cannot overflow.
 func geometryFor(rate, step int) audio.Geometry {
-	if step < 0 {
+	var period, buffer time.Duration
+	switch {
+	case step == geometryShortPeriod:
+		period, buffer = 20*time.Millisecond, geometryLadder[0].buffer
+	case step < 0:
 		return audio.Geometry{}
+	default:
+		l := geometryLadder[min(step, len(geometryLadder)-1)]
+		period, buffer = l.period, l.buffer
 	}
-	l := geometryLadder[min(step, len(geometryLadder)-1)]
 	return audio.Geometry{
-		PeriodFrames: int(int64(rate) * l.period.Milliseconds() / 1000),
-		BufferFrames: int(int64(rate) * l.buffer.Milliseconds() / 1000),
+		PeriodFrames: int(int64(rate) * period.Milliseconds() / 1000),
+		BufferFrames: int(int64(rate) * buffer.Milliseconds() / 1000),
 	}
 }
 
@@ -112,20 +124,20 @@ type geometryState struct {
 }
 
 // geometryKey is the notification condition key for a device's raised capture
-// period. Every site that raises, rewrites, clears or resolves it goes through
-// here.
+// buffer (the key keeps its historical name). Every site that raises,
+// rewrites, clears or resolves it goes through here.
 func geometryKey(name string) string { return "device:" + name + ":capture-period" }
 
 // geometryOnset builds the warning onset for a device capturing with a larger
-// period than the default.
+// buffer than the default.
 func geometryOnset(name string, g audio.Geometry, rate int) notify.Notification {
 	return notify.Notification{
 		Severity: notify.SeverityWarning,
 		Category: notify.CategoryDevice,
 		Key:      geometryKey(name),
 		Source:   name,
-		Title:    "Capture period raised",
-		Message: fmt.Sprintf("Capture fell short of %d Hz repeatedly, so the device now captures with %s instead of the default; this adds latency. It returns to the default once a run of the device ends after an hour of serving.",
+		Title:    "Capture buffer raised",
+		Message: fmt.Sprintf("Capture fell short of %d Hz repeatedly, so the device now captures with %s instead of the default buffer. It returns to the default once a run of the device ends after an hour of serving.",
 			rate, describeGeometry(g, rate)),
 	}
 }
@@ -163,8 +175,8 @@ func (a *appliance) geometryRunEnded(rt *deviceRuntime) {
 	if st.step == 0 {
 		return
 	}
-	log.Printf("device %q: served %s at %s; its next open uses the default capture period", name, served.Round(time.Minute), describeGeometry(rt.geometryOrStep(rt.geoStep), rt.rate))
-	a.clearGeometry(name, "The device served for an hour, so its next open uses the default capture period.")
+	log.Printf("device %q: served %s at %s; its next open uses the default capture buffer", name, served.Round(time.Minute), describeGeometry(rt.geometryOrStep(rt.geoStep), rt.rate))
+	a.clearGeometry(name, "The device served for an hour, so its next open uses the default capture buffer.")
 }
 
 // geometryShortfall counts a shortfall of rt, the failing run of a device that
@@ -201,7 +213,7 @@ func (a *appliance) geometryShortfall(rt *deviceRuntime) {
 // (the lowest refused step of an open attempt): the ceiling drops below it and
 // the step follows, whether or not the attempt then opened at a lower step. A
 // refusal down to the default clears the capture-period condition here, whether
-// or not the open then succeeds: no later open asks for a larger period, and an
+// or not the open then succeeds: no later open asks for a larger buffer, and an
 // open that asks for the default never reaches geometryOpened.
 func (a *appliance) geometryRefuse(name string, refusedAt int) {
 	st := a.geometry[name]
@@ -212,7 +224,7 @@ func (a *appliance) geometryRefuse(name string, refusedAt int) {
 	st.step = min(st.step, st.ceiling)
 	st.shortfalls = 0
 	if st.ceiling == 0 {
-		a.clearGeometry(name, "The driver refused a larger capture period; the next open uses the default period.")
+		a.clearGeometry(name, "The driver refused a larger capture buffer; the next open uses the default buffer.")
 	}
 }
 
@@ -220,13 +232,13 @@ func (a *appliance) geometryRefuse(name string, refusedAt int) {
 // succeeded (rt.geoStep is the step it opened at, lower after a fallback, and
 // firstErr the failure that started it); geometryRefuse has already lowered the
 // ceiling below asked if a refusal was involved. The capture-period
-// condition must say what is in effect: an open at the default (or at the
-// library's own, geometryFloor) clears it whatever the reason (a refusal down
-// to the default has already cleared it in geometryRefuse), and a fallback to
-// another escalated step rewrites it only after a refusal (a transient
-// fallback leaves it, and the step in state, so the next open asks for the
-// escalated step again). An open at the asked step raises
-// or rewrites it with the geometry the driver granted.
+// condition must say what is in effect: with the two-step ladder every
+// fallback lands at the default or below it (geometryShortPeriod,
+// geometryFloor), which clears it whatever the reason (a refusal down to the
+// default has already cleared it in geometryRefuse); a transient fallback
+// leaves the step in state, so the next open asks for the escalated step
+// again. An open at the asked step raises or rewrites it with the geometry the
+// driver granted.
 func (a *appliance) geometryOpened(name string, rt *deviceRuntime, asked int, firstErr error) {
 	st := a.geometry[name]
 	if st == nil {
@@ -238,11 +250,8 @@ func (a *appliance) geometryOpened(name string, rt *deviceRuntime, asked int, fi
 			describeGeometry(geometryFor(rt.rate, asked), rt.rate), firstErr, describeGeometry(rt.geometryOrStep(got), rt.rate))
 	}
 	if got <= 0 {
-		a.clearGeometry(name, "A larger capture period did not open this time; capture uses the default period.")
+		a.clearGeometry(name, "A larger capture buffer did not open this time; capture uses the default buffer.")
 		return
-	}
-	if got < asked && st.ceiling >= asked {
-		return // a transient fallback; a refusal would have lowered the ceiling below asked
 	}
 	n := geometryOnset(name, rt.geometryOrStep(got), rt.rate)
 	if !a.notifier.Onset(n) && a.updater != nil {
@@ -255,7 +264,7 @@ func (a *appliance) geometryOpened(name string, rt *deviceRuntime, asked int, fi
 func (a *appliance) clearGeometry(name, msg string) {
 	a.notifier.Clear(geometryKey(name), notify.Notification{
 		Severity: notify.SeverityInfo,
-		Title:    "Capture period back to default",
+		Title:    "Capture buffer back to default",
 		Message:  msg,
 	})
 }

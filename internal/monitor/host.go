@@ -46,8 +46,12 @@ const (
 	// dropsPerSecond is the dropped-frame rate above which a device's clients are
 	// judged not to be keeping up. It is the device-wide rate: every stream, every
 	// client (counted once per client per dropped frame) and the periods the
-	// fan-out dropped.
-	dropsPerSecond = 1.0
+	// fan-out dropped. Drops are counted per item (a capture period, or one
+	// client's frame); in the default geometry capture periods and mono Opus
+	// packets last 60 ms and stereo Opus packets 40 ms, so 0.3/s is about 2% of
+	// the audio, as 1.0/s was at 20 ms items. With whole counts per 10 s poll
+	// the onset needs 4 drops in a poll.
+	dropsPerSecond = 0.3
 
 	// Capture overruns are sporadic events rather than a steady rate, so their
 	// condition counts them over a sliding window: overrunOnsetCount within

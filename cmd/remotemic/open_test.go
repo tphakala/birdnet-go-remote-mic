@@ -235,9 +235,10 @@ func (c *grantingCapture) NegotiatedGeometry() audio.Geometry { return c.granted
 
 // TestOpenDeviceRetryGeometry pins the ladder's wiring into the capture open,
 // through the appliance's production opener: a step becomes the requested
-// period and buffer target in frames at the device's rate (geometryFloor the
-// zero Geometry, the library default), and the runtime records what the driver
-// granted, not what was asked.
+// period and buffer target in frames at the device's rate (geometryShortPeriod
+// main's former 20 ms default, geometryFloor the zero Geometry, the library
+// default), and the runtime records what the driver granted, not what was
+// asked.
 func TestOpenDeviceRetryGeometry(t *testing.T) {
 	cases := []struct {
 		name string
@@ -245,9 +246,10 @@ func TestOpenDeviceRetryGeometry(t *testing.T) {
 		step int
 		want audio.Geometry
 	}{
-		{"default", 48000, 0, audio.Geometry{PeriodFrames: 960, BufferFrames: 24000}},
-		{"step 1 at 48 kHz", 48000, 1, audio.Geometry{PeriodFrames: 1920, BufferFrames: 24000}},
-		{"step 2 at 44.1 kHz", 44100, 2, audio.Geometry{PeriodFrames: 1764, BufferFrames: 44100}},
+		{"default", 48000, 0, audio.Geometry{PeriodFrames: 2880, BufferFrames: 24000}},
+		{"step 1 at 48 kHz", 48000, 1, audio.Geometry{PeriodFrames: 2880, BufferFrames: 48000}},
+		{"step 1 at 44.1 kHz", 44100, 1, audio.Geometry{PeriodFrames: 2646, BufferFrames: 44100}},
+		{"short period", 48000, geometryShortPeriod, audio.Geometry{PeriodFrames: 960, BufferFrames: 24000}},
 		{"floor", 48000, geometryFloor, audio.Geometry{}},
 	}
 	for _, tc := range cases {

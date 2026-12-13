@@ -934,11 +934,11 @@ components:
             Frames per capture period that the driver granted when the device
             last opened. Present together with periods, and only for a device
             that opened with a capture that reports its geometry. The appliance
-            asks for about 20 ms periods; a device that keeps falling short of
-            its sample rate is reopened with 40 ms periods, so the value can
+            asks for about 60 ms periods; a driver may grant a nearby size, and
+            an open that fails at 60 ms uses 20 ms periods, so the value can
             change when the device reopens. Divide by negotiatedRate for the
             period length.
-          examples: [960]
+          examples: [2880]
         periods:
           type: integer
           minimum: 1
@@ -949,7 +949,7 @@ components:
             shortfalls; a driver that allows less grants fewer periods and the
             device opens with them. Present together with periodFrames; the
             buffer holds periodFrames times periods frames.
-          examples: [25]
+          examples: [9]
         clientConnected:
           type: boolean
           description: >

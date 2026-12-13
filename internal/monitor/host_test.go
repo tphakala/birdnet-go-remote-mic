@@ -578,7 +578,7 @@ func TestHostDropsOnsetAndClear(t *testing.T) {
 	if rec.isActive(key) {
 		t.Fatal("baseline poll raised")
 	}
-	// 5 frames/s: over the 1/s threshold.
+	// 5 frames/s: over the 0.3/s threshold.
 	for i := range 4 {
 		c.advance(10 * time.Second)
 		feed.devs[0].Dropped += 50
@@ -612,7 +612,7 @@ func TestHostDropsOnsetAndClear(t *testing.T) {
 	// Under the rate while inactive never onsets.
 	for range 20 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 5 // 0.5/s
+		feed.devs[0].Dropped += 3 // 0.3/s
 		h.poll()
 	}
 	if rec.onsetCount(key) != 1 {
@@ -621,23 +621,35 @@ func TestHostDropsOnsetAndClear(t *testing.T) {
 }
 
 // TestHostDropsRateBoundary pins the onset comparison (> dropsPerSecond): a
-// steady exactly 1.0 frames/s never onsets.
+// steady exactly 0.3 frames/s (3 dropped per 10 s poll) never onsets, and the
+// next whole count per poll (4, 0.4 frames/s) does.
 func TestHostDropsRateBoundary(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
-	rec := newRecPub()
-	c := newClk()
-	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
-
-	h.poll() // baseline
-	// Exactly 1.0 frames/s (10 dropped per 10 s poll) is not over the threshold.
-	for range 10 {
-		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 10
-		h.poll()
+	cases := []struct {
+		name    string
+		perPoll uint64
+		want    bool
+	}{
+		{"exactly 0.3 frames/s", 3, false},
+		{"0.4 frames/s", 4, true},
 	}
-	if rec.isActive(key) || rec.onsetCount(key) != 0 {
-		t.Fatalf("drops onset at exactly 1.0 frames/s (onsets=%d), want 0 (> boundary)", rec.onsetCount(key))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
+			rec := newRecPub()
+			c := newClk()
+			h := newHostT(nil, feed.source, rec, hostSettings(), c)
+			key := streamDropsKey(nameGarden)
+
+			h.poll() // baseline
+			for range 10 {
+				c.advance(10 * time.Second)
+				feed.devs[0].Dropped += tc.perPoll
+				h.poll()
+			}
+			if got := rec.isActive(key); got != tc.want {
+				t.Fatalf("drops active = %v (onsets=%d), want %v", got, rec.onsetCount(key), tc.want)
+			}
+		})
 	}
 }
 
