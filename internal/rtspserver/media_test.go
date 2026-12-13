@@ -156,7 +156,8 @@ func TestEndToEndAgainstIngestClientL16(t *testing.T) {
 }
 
 func TestEndToEndAgainstIngestClientOpus(t *testing.T) {
-	const rate, periodFrames, periods = 48000, 960, 40
+	// One 60 ms mono Opus packet per period, so the stage emits 40 packets.
+	const rate, periodFrames, periods = 48000, 2880, 40
 	fakeSrc, _ := sineSource(periods, periodFrames, rate)
 
 	frames := NewFeed()
@@ -172,7 +173,7 @@ func TestEndToEndAgainstIngestClientOpus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}
-	pcm := make([]int16, 960)
+	pcm := make([]int16, 5760) // room for 120 ms, the longest Opus packet
 
 	var mu sync.Mutex
 	decoded := 0
@@ -187,8 +188,8 @@ func TestEndToEndAgainstIngestClientOpus(t *testing.T) {
 			n, derr := dec.Decode(fr.Data, pcm)
 			if derr != nil {
 				t.Errorf("decode opus frame: %v", derr)
-			} else if n != 960 {
-				t.Errorf("decoded %d samples, want 960", n)
+			} else if n != 2880 {
+				t.Errorf("decoded %d samples, want 2880 (one 60 ms packet)", n)
 			}
 			decoded++
 			if decoded >= 20 {
@@ -527,7 +528,8 @@ func (p pacedSource) Read() (audio.Period, error) {
 // a running stream decodes it from its first packet, and the join leaves the
 // play session (and so the shared encoder) alone.
 func TestOpusLateJoinerDecodesWithoutResettingTheEncoder(t *testing.T) {
-	const rate, periodFrames, periods = 48000, 960, 600
+	// One 60 ms mono Opus packet per period.
+	const rate, periodFrames, periods = 48000, 2880, 600
 	base, _ := sineSource(periods, periodFrames, rate)
 	src := pacedSource{Source: base, every: 2 * time.Millisecond}
 
@@ -547,7 +549,7 @@ func TestOpusLateJoinerDecodesWithoutResettingTheEncoder(t *testing.T) {
 		if derr != nil {
 			t.Fatalf("NewDecoder: %v", derr)
 		}
-		pcm := make([]int16, 960)
+		pcm := make([]int16, 5760) // room for 120 ms, the longest Opus packet
 		decoded = new(atomic.Int32)
 		var mu sync.Mutex
 		client, cerr := rtsp.Dial(t.Context(), rtsp.Config{
@@ -556,8 +558,8 @@ func TestOpusLateJoinerDecodesWithoutResettingTheEncoder(t *testing.T) {
 			OnFrame: func(fr audiostream.Frame) {
 				mu.Lock()
 				defer mu.Unlock()
-				if n, e := dec.Decode(fr.Data, pcm); e != nil || n != 960 {
-					t.Errorf("decode: %d samples, err %v, want 960 and nil", n, e)
+				if n, e := dec.Decode(fr.Data, pcm); e != nil || n != 2880 {
+					t.Errorf("decode: %d samples, err %v, want 2880 and nil", n, e)
 					return
 				}
 				decoded.Add(1)

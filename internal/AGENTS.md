@@ -31,7 +31,8 @@ not break.
   ALSA (`resolveID`, `config.IsVirtualID`) and shows its capabilities only
   while it serves.
 - `pipeline`: `Stage` turns periods into RTP payload frames: `NewPCM` (L16)
-  and `NewOpus` (960-sample frames). `Frame.Captured` is the capture
+  and `NewOpus` (60 ms packets for mono, 40 ms for stereo, with a matching
+  SDP `ptime`). `Frame.Captured` is the capture
   time of the payload's first sample (the instant its RTP timestamp names), and
   `Frame.Pos` is the stream position of that sample (the fan-out's running
   frame count, dropped and idle periods and audio a capture overrun lost

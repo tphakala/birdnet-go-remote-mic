@@ -25,7 +25,8 @@ const (
 	// can be added later if someone needs one.
 	maxClients = 8
 	// subQueueDepth is the default and the minimum frames queued per
-	// subscriber: 1.28 s of Opus or of 20 ms PCM frames. The appliance raises a
+	// subscriber: 3.84 s of mono Opus (60 ms packets), 2.56 s of stereo Opus
+	// (40 ms packets), or 1.28 s of 20 ms PCM frames. The appliance raises a
 	// stream's depth (NewFeedDepth) to hold the frames its stage makes from a
 	// full capture backlog (pipeline.BurstFrames), which matters where the
 	// 15360-byte L16 cap shortens PCM frames (2.5 ms at 384 kHz with eight
