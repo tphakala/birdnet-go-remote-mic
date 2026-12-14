@@ -2,7 +2,11 @@
 // subscribers as levels events. A cheap peak/RMS tap runs in each capture pump
 // (Meter.Observe), a single central sampler reads and resets the meters at a
 // fixed cadence, and a fan-out hub broadcasts the result to every subscriber.
-// The hub is an sse.Source; the SSE HTTP transport itself lives in internal/sse.
+// A window that no capture period reached repeats the device's last measured
+// window for up to emptyGrace, marked Empty for in-process consumers, so a late
+// period or a late sampler tick does not read as silence; a longer run reads as
+// the floor. The hub is an sse.Source; the SSE HTTP transport itself lives in
+// internal/sse.
 // The package is platform-neutral: it never touches ALSA, the RTSP path, or
 // HTTP, only raw S16LE bytes.
 package levels
@@ -37,6 +41,14 @@ const fullScale = 32768.0
 // defaultInterval is the levels sampling and emit cadence (10 Hz).
 const defaultInterval = 100 * time.Millisecond
 
+// emptyGrace is how long a run of windows that no capture period reached
+// repeats the last measured levels before it reads as the floor. Capture periods
+// are 20 to 60 ms, but a pump delay the capture ring absorbs arrives later as a
+// burst, so a healthy capture can leave a gap up to its granted buffer (1 s at
+// the largest); a longer gap is a stalled or stopped capture. It stays well
+// under the signal monitor's 5 s minimum zero dwell.
+const emptyGrace = time.Second
+
 // ChannelLevels is one capture channel's audio levels over the last measurement
 // window. The JSON tags match the OpenAPI ChannelLevels schema exactly.
 type ChannelLevels struct {
@@ -48,10 +60,17 @@ type ChannelLevels struct {
 
 // DeviceLevels is one device's audio levels over the last measurement window,
 // one entry per captured channel (a mono device carries a single element). The
-// JSON tags match the OpenAPI DeviceLevels schema exactly.
+// serialized fields match the OpenAPI DeviceLevels schema exactly; Empty is
+// in-process only.
 type DeviceLevels struct {
 	Name     string          `json:"name"`
 	Channels []ChannelLevels `json:"channels"`
+	// Empty reports that no capture period reached this window and the run of
+	// such windows is younger than emptyGrace. Channels then repeat the last
+	// window that carried audio (the floor when there is none) and are not a new
+	// measurement, so in-process consumers such as the signal monitor skip it.
+	// It is not on the wire.
+	Empty bool `json:"-"`
 }
 
 // LevelsEvent is the payload of one levels SSE event: levels for every device
@@ -130,14 +149,19 @@ func (m *Meter) Observe(pcm []byte) {
 	}
 }
 
-// sample reads and resets the accumulators and returns the window's per-channel
-// levels. The Swaps are not one atomic step, so a sample racing Observe may
-// shift a sliver of a channel's energy across its 100 ms window boundary; each
-// channel is deinterleaved into its own accumulator, so energy never crosses
-// between channels, and there is only ever one sampler, so no window is
-// double-counted. That jitter is invisible on a VU meter. It runs on the
-// sampler goroutine, not the hot path, so the per-call slice allocation is fine.
-func (m *Meter) sample(name string) DeviceLevels {
+// sample drains the accumulators and returns the window's per-channel levels
+// and whether any channel counted a frame (audio; digital silence counts). The
+// hub decides what a window without audio reports (namedMeter.sample). A
+// zero-count channel reads the floor: Observe adds count before peak and sample
+// swaps peak before count, so a peak or clip flag there belongs to a period
+// counted in an earlier window and is dropped. The Swaps are not one atomic step,
+// so a sample racing Observe may shift a sliver of a channel's energy across its
+// 100 ms window boundary; each channel is deinterleaved into its own
+// accumulator, so energy never crosses between channels, and there is only ever
+// one sampler, so no window is double-counted. That jitter is invisible on a VU
+// meter. It runs on the sampler goroutine, not the hot path, so the per-call
+// slice allocation is fine.
+func (m *Meter) sample(name string) (d DeviceLevels, audio bool) {
 	chans := make([]ChannelLevels, len(m.ch))
 	for c := range m.ch {
 		acc := &m.ch[c]
@@ -145,6 +169,11 @@ func (m *Meter) sample(name string) DeviceLevels {
 		sumSq := acc.sumSq.Swap(0)
 		count := acc.count.Swap(0)
 		clipped := acc.clipped.Swap(false)
+		if count == 0 {
+			chans[c] = ChannelLevels{Channel: c, PeakDbfs: dbfsFloor, RmsDbfs: dbfsFloor}
+			continue
+		}
+		audio = true
 		chans[c] = ChannelLevels{
 			Channel:  c,
 			PeakDbfs: dbfs(float64(peak) / fullScale),
@@ -152,10 +181,11 @@ func (m *Meter) sample(name string) DeviceLevels {
 			Clipped:  clipped,
 		}
 	}
-	return DeviceLevels{Name: name, Channels: chans}
+	return DeviceLevels{Name: name, Channels: chans}, audio
 }
 
-// reset zeroes every channel's accumulators. It runs under the hub lock,
+// reset zeroes every channel's accumulators. The hub calls it through
+// namedMeter.reset, which also drops the held levels, under the hub lock,
 // mutually excluded with sample, when the first client subscribes so a new
 // session does not open on residual left in the meter from a previous one.
 func (m *Meter) reset() {
@@ -227,6 +257,46 @@ type tap struct {
 type namedMeter struct {
 	name  string
 	meter *Meter
+
+	// The sampler owns these under h.mu. last is the most recent window that
+	// carried audio; emptySince starts the current run of windows without audio
+	// and is zero while audio flows.
+	last       []ChannelLevels
+	emptySince time.Time
+}
+
+// sample drains the meter for one window. A window without audio repeats the
+// held levels, marked Empty, while its run is younger than emptyGrace, then
+// reads as the floor. The repeat keeps the UI meter steady on the wire; Empty
+// is what lets the signal monitor skip the window, so neither replaces the
+// other. emptySince is kept when the grace expires, so a stopped
+// capture stays at the floor instead of flapping back to Empty. now must keep
+// its monotonic reading so a wall-clock step cannot stretch or cut the grace.
+func (nm *namedMeter) sample(now time.Time) DeviceLevels {
+	d, audio := nm.meter.sample(nm.name)
+	if audio {
+		nm.last = append(nm.last[:0], d.Channels...)
+		nm.emptySince = time.Time{}
+		return d
+	}
+	if nm.emptySince.IsZero() {
+		nm.emptySince = now
+	}
+	if now.Sub(nm.emptySince) < emptyGrace {
+		// Copy rather than alias: the event is read after h.mu is released.
+		copy(d.Channels, nm.last)
+		d.Empty = true
+	}
+	return d
+}
+
+// reset clears the meter's accumulators and the held levels, so a new session
+// neither opens on residual nor repeats a previous session's levels, and its
+// first windows without audio get a fresh grace.
+func (nm *namedMeter) reset() {
+	nm.meter.reset()
+	nm.last = nm.last[:0]
+	nm.emptySince = time.Time{}
 }
 
 // Hub owns the device meters, the SSE fan-out (a shared sse.Broadcaster) and the
@@ -346,8 +416,9 @@ func (h *Hub) Run(ctx context.Context) {
 // reports whether any SSE subscriber is connected, so the caller can skip the
 // marshal and broadcast when only an in-process tap is registered.
 func (h *Hub) sample(dst []func(LevelsEvent)) (ev LevelsEvent, taps []func(LevelsEvent), hasSSE bool) {
+	now := time.Now()
 	h.mu.Lock()
-	devs := h.sampleDevicesLocked()
+	devs := h.sampleDevicesLocked(now)
 	// Zero the reused backing before rebuilding so a shrunk tap set does not retain
 	// a canceled callback beyond the new length.
 	clear(dst)
@@ -374,11 +445,12 @@ func (h *Hub) deliverTap(fn func(LevelsEvent), ev LevelsEvent) {
 }
 
 // sampleDevicesLocked snapshots every meter into a fresh per-device slice. The
-// caller holds h.mu.
-func (h *Hub) sampleDevicesLocked() []DeviceLevels {
+// caller holds h.mu. It samples through the element's address so each entry's
+// held levels persist across windows.
+func (h *Hub) sampleDevicesLocked(now time.Time) []DeviceLevels {
 	devs := make([]DeviceLevels, 0, len(h.meters))
 	for i := range h.meters {
-		devs = append(devs, h.meters[i].meter.sample(h.meters[i].name))
+		devs = append(devs, h.meters[i].sample(now))
 	}
 	return devs
 }
@@ -399,8 +471,9 @@ func (h *Hub) EventNames() []string { return []string{eventName} }
 // cancel func that unregisters it. The shared sse.Broadcaster owns the channel
 // and its never-closed, drop-on-full, idempotent-cancel contract; the hub layers
 // on the subscriber gate and the first-consumer meter reset. Registering the
-// first consumer of either kind (SSE or tap) resets residual meters so a new
-// session does not open on a previous session's accumulation.
+// first consumer of either kind (SSE or tap) resets residual meters and drops
+// held levels so a new session does not open on a previous session's
+// accumulation.
 //
 // The broadcaster registration and the matching sseCount update both happen
 // under h.mu (as do the removal and decrement on cancel), so a sampler tick can
@@ -419,7 +492,7 @@ func (h *Hub) Subscribe() (events <-chan Event, cancel func()) {
 		// hot-path gate opens on h.subs.Add(1) below, so the sampler cannot read a
 		// residual window into the fresh session.
 		for i := range h.meters {
-			h.meters[i].meter.reset()
+			h.meters[i].reset()
 		}
 	}
 	h.mu.Unlock()
@@ -441,10 +514,11 @@ func (h *Hub) Subscribe() (events <-chan Event, cancel func()) {
 // cancel that unregisters it. A tap counts as a subscriber: it increments the
 // subscriber gate so the meters accumulate and the sampler runs even with no SSE
 // client connected, and registering the first consumer of either kind resets
-// residual meters the same way the first SSE subscriber does. The fn runs on the
-// sampler goroutine outside the hub lock and must not block (the signal monitor
-// reads the event and publishes to the notification center). Because fn runs
-// outside h.mu, a tap may call its own cancel from inside fn without deadlocking.
+// residual meters and drops held levels the same way the first SSE subscriber
+// does. The fn runs on the sampler goroutine outside the hub lock and must not
+// block (the signal monitor reads the event and publishes to the notification
+// center). Because fn runs outside h.mu, a tap may call its own cancel from
+// inside fn without deadlocking.
 // The event's devices slice is freshly allocated each window; a tap must treat it
 // as read-only.
 func (h *Hub) Tap(fn func(LevelsEvent)) (cancel func()) {
@@ -454,7 +528,7 @@ func (h *Hub) Tap(fn func(LevelsEvent)) (cancel func()) {
 	h.taps[t] = struct{}{}
 	if first {
 		for i := range h.meters {
-			h.meters[i].meter.reset()
+			h.meters[i].reset()
 		}
 	}
 	h.mu.Unlock()

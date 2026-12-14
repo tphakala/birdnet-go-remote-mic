@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtapi"
@@ -57,7 +58,7 @@ func approx(t *testing.T, got, want, tol float64, what string) {
 func TestMeterSilence(t *testing.T) {
 	m := meterWithSubs()
 	m.Observe(pcm(repeat(0, 480)...))
-	d := m.sample(nameGarden)
+	d, _ := m.sample(nameGarden)
 	if d.Name != nameGarden {
 		t.Errorf("name = %q, want garden", d.Name)
 	}
@@ -71,7 +72,7 @@ func TestMeterSilence(t *testing.T) {
 func TestMeterFullScalePositive(t *testing.T) {
 	m := meterWithSubs()
 	m.Observe(pcm(repeat(math.MaxInt16, 256)...))
-	d := m.sample("x")
+	d, _ := m.sample("x")
 	approx(t, d.Channels[0].PeakDbfs, 0, 0.01, "peak")
 	approx(t, d.Channels[0].RmsDbfs, 0, 0.01, "rms")
 	if !d.Channels[0].Clipped {
@@ -82,7 +83,7 @@ func TestMeterFullScalePositive(t *testing.T) {
 func TestMeterFullScaleNegative(t *testing.T) {
 	m := meterWithSubs()
 	m.Observe(pcm(repeat(math.MinInt16, 256)...))
-	d := m.sample("x")
+	d, _ := m.sample("x")
 	// |MinInt16| == 32768 == fullScale, so exactly 0 dBFS.
 	approx(t, d.Channels[0].PeakDbfs, 0, 0.0001, "peak")
 	approx(t, d.Channels[0].RmsDbfs, 0, 0.0001, "rms")
@@ -94,7 +95,7 @@ func TestMeterFullScaleNegative(t *testing.T) {
 func TestMeterHalfScale(t *testing.T) {
 	m := meterWithSubs()
 	m.Observe(pcm(repeat(16384, 300)...)) // 0.5 of full scale
-	d := m.sample("x")
+	d, _ := m.sample("x")
 	const wantDb = -6.0206 // 20*log10(0.5)
 	approx(t, d.Channels[0].PeakDbfs, wantDb, 0.01, "peak")
 	approx(t, d.Channels[0].RmsDbfs, wantDb, 0.01, "rms")
@@ -103,27 +104,121 @@ func TestMeterHalfScale(t *testing.T) {
 	}
 }
 
-func TestMeterReadResets(t *testing.T) {
-	m := meterWithSubs()
-	m.Observe(pcm(repeat(16384, 100)...))
-	_ = m.sample("x")
-	// No Observe between samples: the window is empty, so silence.
-	d := m.sample("x")
-	approx(t, d.Channels[0].PeakDbfs, dbfsFloor, 0.001, "peak after reset")
-	approx(t, d.Channels[0].RmsDbfs, dbfsFloor, 0.001, "rms after reset")
+// TestEmptyWindowHoldsLastAudioUntilGrace walks one device through every
+// transition of the empty-window hold: a window no period reached repeats the
+// last window that carried audio, marked Empty, for less than emptyGrace, then
+// reads as the floor and stays there until audio returns.
+func TestEmptyWindowHoldsLastAudioUntilGrace(t *testing.T) {
+	t.Parallel()
+	nm := &namedMeter{name: "x", meter: meterN(2)}
+	t0 := time.Unix(1_000_000, 0)
+	floor := []ChannelLevels{
+		{Channel: 0, PeakDbfs: dbfsFloor, RmsDbfs: dbfsFloor},
+		{Channel: 1, PeakDbfs: dbfsFloor, RmsDbfs: dbfsFloor},
+	}
+	// stray leaves a late peak and clip flag on channel 0 with no counted frame,
+	// as an Observe whose count landed in an earlier window would.
+	stray := func() {
+		nm.meter.ch[0].peak.Store(math.MaxInt16)
+		nm.meter.ch[0].clipped.Store(true)
+	}
+	check := func(step string, d DeviceLevels, wantEmpty bool, want []ChannelLevels) {
+		t.Helper()
+		if d.Empty != wantEmpty {
+			t.Errorf("%s: Empty = %v, want %v", step, d.Empty, wantEmpty)
+		}
+		if !slices.Equal(d.Channels, want) {
+			t.Errorf("%s: channels = %+v, want %+v", step, d.Channels, want)
+		}
+	}
+
+	// (a) Nothing held yet: the first empty window is Empty at the floor, and a
+	// stray in a zero-count channel never reaches the event.
+	stray()
+	check("(a) first empty window", nm.sample(t0), true, floor)
+
+	// (b) A measured window: left half scale, right quarter scale.
+	stereo := make([]int16, 0, 200)
+	for range 100 {
+		stereo = append(stereo, 16384, 8192)
+	}
+	nm.meter.Observe(pcm(stereo...))
+	measured := nm.sample(t0.Add(100 * time.Millisecond))
+	if measured.Empty {
+		t.Fatal("(b) a window with audio is Empty")
+	}
+	approx(t, measured.Channels[0].PeakDbfs, -6.0206, 0.01, "(b) left peak")
+	approx(t, measured.Channels[1].PeakDbfs, -12.0412, 0.01, "(b) right peak")
+
+	// (c) The read reset the counts, so the next window has no audio: it repeats
+	// (b) and drops the stray.
+	stray()
+	start := t0.Add(200 * time.Millisecond)
+	check("(c) empty window after audio", nm.sample(start), true, measured.Channels)
+
+	// (d) Just inside the grace the hold continues.
+	check("(d) inside the grace", nm.sample(start.Add(emptyGrace-time.Millisecond)), true, measured.Channels)
+
+	// (e) At the grace the window reads as the floor and is no longer Empty.
+	check("(e) grace expired", nm.sample(start.Add(emptyGrace)), false, floor)
+
+	// (f) And stays so: the run of empty windows does not restart its grace.
+	check("(f) after expiry", nm.sample(start.Add(emptyGrace+100*time.Millisecond)), false, floor)
+
+	// (g) Only channel 0 counted frames (a sample landing between two channels
+	// of one Observe): that is audio, and channel 1 reads the floor.
+	acc := &nm.meter.ch[0]
+	acc.count.Store(100)
+	acc.sumSq.Store(100 * 16384 * 16384)
+	acc.peak.Store(16384)
+	partial := nm.sample(start.Add(emptyGrace + 200*time.Millisecond))
+	if partial.Empty {
+		t.Fatal("(g) a window where one channel counted frames is Empty")
+	}
+	approx(t, partial.Channels[0].PeakDbfs, -6.0206, 0.01, "(g) left peak")
+	if partial.Channels[1] != floor[1] {
+		t.Errorf("(g) right = %+v, want %+v", partial.Channels[1], floor[1])
+	}
+
+	// (h) The hold was refreshed by (g), not left at (b).
+	check("(h) hold refreshed", nm.sample(start.Add(emptyGrace+300*time.Millisecond)), true, partial.Channels)
+
+	// (i) Digital silence counts frames: it is audio at the floor, not an
+	// empty window repeating (g).
+	nm.meter.Observe(pcm(repeat(0, 200)...))
+	check("(i) digital silence", nm.sample(start.Add(emptyGrace+400*time.Millisecond)), false, floor)
+}
+
+// TestEmptyWindowRepeatsLevelsOnTheWire checks the hub applies the hold and that
+// the Empty flag stays off the wire: a held window serializes byte for byte like
+// the window it repeats.
+func TestEmptyWindowRepeatsLevelsOnTheWire(t *testing.T) {
+	t.Parallel()
+	h := NewHub()
+	m := h.Meter(nameGarden, 1)
+	h.subs.Store(1)
+	m.Observe(pcm(repeat(16384, 300)...))
+	ev1, _, _ := h.sample(nil)
+	ev2, _, _ := h.sample(nil)
+	if !ev2.Devices[0].Empty {
+		t.Fatal("second window with no audio is not Empty")
+	}
+	if got, want := string(marshalLevels(ev2).Data), string(marshalLevels(ev1).Data); got != want {
+		t.Errorf("held window on the wire = %s, want %s", got, want)
+	}
 }
 
 func TestMeterSubscriberGate(t *testing.T) {
 	var subs atomic.Int32 // starts at 0: no subscribers
 	m := &Meter{subs: &subs, ch: make([]chanAccum, 1)}
 	m.Observe(pcm(repeat(math.MaxInt16, 256)...))
-	d := m.sample("x")
+	d, _ := m.sample("x")
 	if d.Channels[0].PeakDbfs != dbfsFloor || d.Channels[0].RmsDbfs != dbfsFloor || d.Channels[0].Clipped {
 		t.Errorf("with no subscribers Observe must be a no-op, got %+v", d)
 	}
 	subs.Store(1)
 	m.Observe(pcm(repeat(math.MaxInt16, 256)...))
-	d = m.sample("x")
+	d, _ = m.sample("x")
 	if d.Channels[0].PeakDbfs == dbfsFloor {
 		t.Error("with a subscriber Observe must accumulate")
 	}
@@ -252,22 +347,46 @@ func TestSubscribeTracksCount(t *testing.T) {
 	}
 }
 
-func TestSubscribeResetsResidualMeters(t *testing.T) {
-	// While no client is subscribed the sampler stops draining the meters, so a
-	// meter can hold residual from a previous session. The first re-subscribe
-	// must clear it so the new session does not open on stale levels.
-	h := NewHub()
-	m := h.Meter("x", 1)
+// TestFirstConsumerResetsResidualAndHeldLevels checks that the first consumer
+// of either kind clears what a previous session left behind: residual in the
+// meter (the sampler stops draining while nobody is subscribed), the held
+// levels, and an expired run of empty windows, so the new session opens on
+// neither stale levels nor an immediate floor reading.
+func TestFirstConsumerResetsResidualAndHeldLevels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		register func(h *Hub) func()
+	}{
+		{"sse", func(h *Hub) func() { _, cancel := h.Subscribe(); return cancel }},
+		{"tap", func(h *Hub) func() { return h.Tap(func(LevelsEvent) {}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				h := NewHub()
+				m := h.Meter("x", 1)
 
-	_, cancel := h.Subscribe() // subs=1: metering active
-	m.Observe(pcm(repeat(math.MaxInt16, 256)...))
-	cancel() // subs=0: residual left undrained in m
+				cancel := tc.register(h)
+				m.Observe(pcm(repeat(math.MaxInt16, 256)...))
+				h.sample(nil) // audio, now held
+				h.sample(nil) // first empty window starts the run
+				time.Sleep(2 * emptyGrace)
+				m.Observe(pcm(repeat(math.MaxInt16, 256)...)) // residual
+				cancel()
 
-	_, cancel2 := h.Subscribe() // first subscriber again: must reset m
-	defer cancel2()
-	d := m.sample("x")
-	if d.Channels[0].PeakDbfs != dbfsFloor || d.Channels[0].RmsDbfs != dbfsFloor || d.Channels[0].Clipped {
-		t.Errorf("residual not cleared on re-subscribe: %+v", d)
+				cancel = tc.register(h) // first consumer again: must reset
+				defer cancel()
+				ev, _, _ := h.sample(nil)
+				d := ev.Devices[0]
+				if !d.Empty {
+					t.Error("first window after reset is not Empty: the old empty run survived")
+				}
+				if c := d.Channels[0]; c.PeakDbfs != dbfsFloor || c.RmsDbfs != dbfsFloor || c.Clipped {
+					t.Errorf("first window after reset = %+v, want the floor", c)
+				}
+			})
+		})
 	}
 }
 
@@ -323,7 +442,7 @@ func TestMeterPerChannel(t *testing.T) {
 	}
 	m.Observe(pcm(samples...))
 
-	d := m.sample(nameGarden)
+	d, _ := m.sample(nameGarden)
 	if len(d.Channels) != 2 {
 		t.Fatalf("channels = %d, want 2", len(d.Channels))
 	}
@@ -350,7 +469,7 @@ func TestMeterPartialFrame(t *testing.T) {
 	// 5 samples on a stereo meter: two whole L,R frames plus a dangling 5th
 	// sample. frames = 5/2 = 2; the remainder must be dropped, not read.
 	m.Observe(pcm(16384, 16384, 16384, 16384, 16384))
-	d := m.sample("x")
+	d, _ := m.sample("x")
 	if len(d.Channels) != 2 {
 		t.Fatalf("channels = %d, want 2", len(d.Channels))
 	}
@@ -363,7 +482,7 @@ func TestMeterPartialFrame(t *testing.T) {
 	m2 := meterN(2)
 	m2.Observe(pcm(16384)) // 1 sample across 2 channels -> frames 0
 	m2.Observe(nil)        // empty period
-	d2 := m2.sample("x")
+	d2, _ := m2.sample("x")
 	approx(t, d2.Channels[0].RmsDbfs, dbfsFloor, 0.001, "left rms, no whole frame")
 	approx(t, d2.Channels[1].RmsDbfs, dbfsFloor, 0.001, "right rms, no whole frame")
 }
@@ -382,7 +501,7 @@ func TestMeterDefaultsToMono(t *testing.T) {
 			t.Errorf("Meter(x, %d): channels = %d, want 1", ch, len(m.ch))
 		}
 		m.Observe(pcm(repeat(16384, 100)...))
-		d := m.sample("x")
+		d, _ := m.sample("x")
 		if len(d.Channels) != 1 {
 			t.Fatalf("Meter(x, %d): sample channels = %d, want 1", ch, len(d.Channels))
 		}
@@ -517,26 +636,6 @@ func TestTapCancelUnregisters(t *testing.T) {
 	unsub() // idempotent
 	if got := h.subs.Load(); got != 0 {
 		t.Fatalf("double cancel subs = %d, want 0", got)
-	}
-}
-
-// TestTapFirstConsumerResetsResidualMeters checks that a tap registering as the
-// first consumer clears residual left in a meter while nothing was subscribed,
-// exactly as the first SSE subscriber does.
-func TestTapFirstConsumerResetsResidualMeters(t *testing.T) {
-	h := NewHub()
-	m := h.Meter("x", 1)
-
-	// Leave residual in the meter while no consumer drains it.
-	_, cancel := h.Subscribe()
-	m.Observe(pcm(repeat(math.MaxInt16, 256)...))
-	cancel() // subs=0
-
-	unsub := h.Tap(func(LevelsEvent) {}) // first consumer again: must reset m
-	defer unsub()
-	d := m.sample("x")
-	if d.Channels[0].PeakDbfs != dbfsFloor || d.Channels[0].Clipped {
-		t.Errorf("residual not cleared when a tap is the first consumer: %+v", d)
 	}
 }
 

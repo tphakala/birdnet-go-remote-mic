@@ -1,11 +1,13 @@
 package monitor
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
@@ -184,6 +186,13 @@ func devClip(name string, clipped bool, peak float64) levels.DeviceLevels {
 		Name:     name,
 		Channels: []levels.ChannelLevels{{Channel: 0, PeakDbfs: peak, RmsDbfs: peak, Clipped: clipped}},
 	}
+}
+
+// period builds one mono 10 ms S16LE capture period with every sample at v.
+// Feeding period(0) gives a window of digital zero: it counted frames at the
+// floor, unlike a window no period reached, which the hub holds as Empty.
+func period(v int16) []byte {
+	return bytes.Repeat([]byte{byte(v), byte(v >> 8)}, 480)
 }
 
 func evt(devs ...levels.DeviceLevels) levels.LevelsEvent {
@@ -815,11 +824,89 @@ func TestSignalQuietOptOutResetsPendingRun(t *testing.T) {
 	}
 }
 
+// TestSignalEmptyWindowsKeepPresenceAndClearDwells feeds windows the hub marks
+// Empty between two measured ones: they must neither restart a running clear
+// dwell nor count the device as absent. They carry floor values on purpose, so
+// a missing guard reads them as digital zero.
+func TestSignalEmptyWindowsKeepPresenceAndClearDwells(t *testing.T) {
+	t.Parallel()
+	rec := newRecPub()
+	c := newClk()
+	sig := newSignalT(rec, baseSettings(), c)
+	zero, quiet := audioZeroKey(nameGarden), audioQuietKey(nameGarden)
+
+	sig.observe(evt(dev(nameGarden, floorDbfs)))
+	c.advance(600 * time.Second)
+	sig.observe(evt(dev(nameGarden, floorDbfs)))
+	if !rec.isActive(zero) || !rec.isActive(quiet) {
+		t.Fatalf("zero active %v, quiet active %v, want both", rec.isActive(zero), rec.isActive(quiet))
+	}
+
+	c.advance(time.Second)
+	sig.observe(evt(dev(nameGarden, -30))) // both clear runs start here
+	for range 3 {
+		c.advance(time.Second)
+		d := dev(nameGarden, floorDbfs)
+		d.Empty = true
+		sig.observe(evt(d))
+	}
+	c.advance(2 * time.Second) // 5 s after the clear runs started
+	sig.observe(evt(dev(nameGarden, -30)))
+	if got := rec.clearCount(zero); got != 1 {
+		t.Errorf("zero clears = %d, want 1", got)
+	}
+	c.advance(25 * time.Second) // 30 s after the clear runs started
+	sig.observe(evt(dev(nameGarden, -30)))
+	if got := rec.clearCount(quiet); got != 1 {
+		t.Errorf("quiet clears = %d, want 1", got)
+	}
+	if rec.resolveCount(zero) != 0 || rec.resolveCount(quiet) != 0 {
+		t.Errorf("resolves zero %d, quiet %d, want 0: Empty windows aged the device out",
+			rec.resolveCount(zero), rec.resolveCount(quiet))
+	}
+}
+
+// TestRunSignalStoppedCaptureRaisesZeroAfterGrace drives the real hub and its
+// clock: a capture that stops delivering is held for the hub's empty grace, then
+// reads as the floor, so stuck-at-zero still raises, about 1 s later than the
+// zero dwell alone.
+func TestRunSignalStoppedCaptureRaisesZeroAfterGrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := levels.NewHub()
+		m := hub.Meter("x", 1)
+		rec := newRecPub()
+		s := baseSettings()
+		s.Audio.ZeroSeconds = new(5)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		RunSignal(ctx, hub, rec, &s)
+		go hub.Run(ctx) // ticks every 100 ms from bubble time 0
+
+		// The window ending at 100 ms carries audio. The first empty window is at
+		// 200 ms; the hold lasts through 1100 ms, the floor reads from 1200 ms,
+		// and the 5 s zero dwell raises at 6200 ms (5200 ms without the hold).
+		time.Sleep(50 * time.Millisecond)
+		m.Observe(period(16384))            // half scale
+		time.Sleep(5700 * time.Millisecond) // 5750 ms
+		synctest.Wait()
+		if rec.isActive(audioZeroKey("x")) {
+			t.Fatal("zero raised at 5750 ms: the empty windows were not held")
+		}
+		time.Sleep(500 * time.Millisecond) // 6250 ms
+		synctest.Wait()
+		if !rec.isActive(audioZeroKey("x")) {
+			t.Fatal("zero not raised at 6250 ms: the hold never expired")
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
 // TestRunSignalDrivesMonitorFromHub wires the monitor to a real hub through a tap
 // and drives it end to end, then cancels the context so the tap deregisters.
 func TestRunSignalDrivesMonitorFromHub(t *testing.T) {
 	hub := levels.NewHub()
-	hub.Meter("x", 1) // a registered but silent meter reports the floor each window
+	m := hub.Meter("x", 1)
 	rec := newRecPub()
 	s := baseSettings()
 	s.Audio.ZeroSeconds = new(0) // onset on the first floor window, no waiting
@@ -829,6 +916,7 @@ func TestRunSignalDrivesMonitorFromHub(t *testing.T) {
 	if sig == nil {
 		t.Fatal("RunSignal returned nil")
 	}
+	m.Observe(period(0))
 
 	done := make(chan struct{})
 	go func() { hub.Run(ctx); close(done) }()
@@ -870,7 +958,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // shutdown detaches for good so a later Apply cannot re-attach.
 func TestRunSignalTapFollowsEnabled(t *testing.T) {
 	hub := levels.NewHub()
-	hub.Meter("x", 1)
+	m := hub.Meter("x", 1)
 	rec := newRecPub()
 	s := baseSettings()
 	s.Audio.ZeroSeconds = new(0)
@@ -904,6 +992,7 @@ func TestRunSignalTapFollowsEnabled(t *testing.T) {
 	if !sig.attached() {
 		t.Fatal("second enable dropped the tap")
 	}
+	m.Observe(period(0)) // each attach is a first-consumer reset
 	waitFor(t, "zero onset after enable", func() bool { return rec.isActive(audioZeroKey("x")) })
 
 	off := on
@@ -926,6 +1015,7 @@ func TestRunSignalTapFollowsEnabled(t *testing.T) {
 	if !sig.attached() {
 		t.Fatal("re-enable did not re-attach the tap")
 	}
+	m.Observe(period(0))
 	waitFor(t, "zero re-onset after re-enable", func() bool { return rec.onsetCount(audioZeroKey("x")) == 2 })
 
 	cancel()
