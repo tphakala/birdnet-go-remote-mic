@@ -77,7 +77,12 @@ not break.
   import `sse`, never the reverse. A producer that works only while it has
   a subscriber also implements `Named`, so a request whose `?events=`
   filter excludes its events never subscribes it (the levels hub does).
-- `levels`: per-device peak/RMS metering, central sampler, fan-out.
+- `levels`: per-device peak/RMS metering, central sampler, fan-out. A
+  window no capture period reached repeats the last measured levels for up
+  to `emptyGrace` (1 s), marked `Empty` (`json:"-"`, never on the wire);
+  after that it reads as the floor, so a stopped capture still raises "No
+  signal". The signal monitor marks an `Empty` device seen and skips
+  evaluating it. A device is never dropped from the event.
 - `notify`: in-memory notification center (bounded ring plus active
   conditions), RAM-only by design. Leaf package; emitters depend on
   `Publisher`, and a nil `*Center` is a no-op.

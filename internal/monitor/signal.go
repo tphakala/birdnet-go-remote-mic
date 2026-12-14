@@ -76,7 +76,8 @@ func (st *deviceState) resetClip() {
 // clipping conditions per device with hysteresis. Settings are swapped atomically
 // by Apply; the tap goroutine reads them each window and performs every per-device
 // state change itself, so Apply never races the tap for that state (Apply itself
-// only takes the tap lock to attach or detach).
+// only takes the tap lock to attach or detach). A window the hub marks Empty
+// keeps its device present but is not evaluated.
 //
 // When started by RunSignal the tap is attached only while the monitors are
 // enabled, and detaches after the first window it observes while disabled, so that
@@ -217,7 +218,9 @@ func (s *Signal) observe(ev levels.LevelsEvent) {
 		d := &ev.Devices[i]
 		st := s.stateFor(d.Name, set)
 		st.seen = true
-		if set.Enabled {
+		// An Empty window repeats the last measurement: the device stays present,
+		// but no dwell moves.
+		if set.Enabled && !d.Empty {
 			s.evaluate(st, now, d, set)
 		}
 	}
