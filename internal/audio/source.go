@@ -30,12 +30,15 @@ type Period struct {
 	// Zero means untagged: a period straight from a capture, or a consumer with
 	// no gate.
 	Session uint64
-	// Captured is when the period was read from the capture, so a stage that
-	// has fallen behind still stamps its frames with their capture time. The
-	// fan-out sets it unless its upstream already did. It marks the end of the
-	// period (taken when its read returns), so a stage back-dates it by sample
-	// position to stamp each frame. Zero means untagged, and the stage stamps its
-	// own read time.
+	// Captured is when the period's last frame was captured (the period end),
+	// so a stage that has fallen behind still stamps its frames with their
+	// capture time, back-dating it by sample position to stamp each frame. A
+	// hardware capture dates it from its read less the frames the capture
+	// reports that read left queued, so a period drained from a backlog keeps
+	// its capture time; a file source dates it from its pacing clock. The
+	// fan-out keeps an upstream stamp and stamps its own read time on a period
+	// that has none. Zero means untagged, and the stage stamps its own read
+	// time.
 	Captured time.Time
 }
 

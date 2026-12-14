@@ -5,6 +5,7 @@ package audio
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	capture "github.com/tphakala/go-audio-capture"
 
@@ -27,6 +28,11 @@ type captureStream interface {
 	// just before that Read's first frame. It is an estimate (see
 	// capture.Stream.LostFrames).
 	LostFrames() uint64
+	// QueuedFrames estimates the frames the capture had taken in that the last
+	// successful Read left in the buffer. It is set before that Read returns,
+	// so the newest frame the Read returned was captured that many frames
+	// before it returned (see capture.Stream.QueuedFrames).
+	QueuedFrames() int
 }
 
 // openStream is a package var so tests can inject a fake capture layer.
@@ -343,7 +349,7 @@ func (c *captureSource) Read() (Period, error) {
 	if err != nil {
 		return Period{}, err
 	}
-	return Period{Buf: c.buf[:n*c.frameBytes], Frames: n}, nil
+	return Period{Buf: c.buf[:n*c.frameBytes], Frames: n, Captured: periodEnd(c.s, c.rate)}, nil
 }
 
 func (c *captureSource) Close() error { return c.s.Close() }
@@ -358,6 +364,22 @@ func (c *captureSource) NegotiatedGeometry() Geometry { return streamGeometry(c.
 func streamGeometry(s captureStream) Geometry {
 	n := s.Negotiated()
 	return Geometry{PeriodFrames: n.PeriodFrames, Periods: n.Periods, BufferFrames: n.BufferFrames}
+}
+
+// periodEnd dates the end of the period a Read of s just returned: now, less
+// the frames the capture reports that Read left queued, so a period drained
+// from a backlog after a stall carries the time it was captured, not the time
+// it was read. The figure is the library's estimate, which can date periods
+// early for a while after the device stops delivering without an error. Call
+// it right after the Read returns, before any work on the period, so that
+// work does not age the stamp.
+func periodEnd(s captureStream, rate int) time.Time {
+	now := time.Now()
+	q := s.QueuedFrames()
+	if q <= 0 || rate <= 0 {
+		return now
+	}
+	return now.Add(-(time.Duration(q) * time.Second / time.Duration(rate)))
 }
 
 // convertingSource wraps a wider-than-S16 capture stream (S32LE, or the 24-bit
@@ -402,8 +424,11 @@ func (c *convertingSource) Read() (Period, error) {
 	if err != nil {
 		return Period{}, err
 	}
+	// Dated before the reduction, which takes longer the wider and faster the
+	// capture.
+	end := periodEnd(c.s, c.rate)
 	nbytes := c.reduce(c.out, c.in[:n*c.channels*c.srcBytes])
-	return Period{Buf: c.out[:nbytes], Frames: n}, nil
+	return Period{Buf: c.out[:nbytes], Frames: n, Captured: end}, nil
 }
 
 func (c *convertingSource) Close() error { return c.s.Close() }
