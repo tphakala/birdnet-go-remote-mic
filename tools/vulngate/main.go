@@ -8,8 +8,11 @@
 // source scan a finding counts when the code calls the vulnerable symbol; in a
 // binary scan every finding counts, since releases are stripped and a stripped
 // binary cannot show that a vulnerable symbol is absent. govulncheck's JSON
-// mode exits 0 whatever it finds, so this is where the decision is made, and
-// output that does not show a completed symbol-level scan fails.
+// mode exits 0 whatever it finds, so this is where the decision is made.
+// Output without a config and an SBOM message, or not from a symbol-level
+// source or binary scan, fails. govulncheck writes both messages before it
+// fetches the vulnerability database, so only its exit status shows that a
+// scan finished: run it under set -e, never piped, before calling vulngate.
 //
 // Usage, from the repository root, with one file per govulncheck -format json
 // run, named for its target (linux-amd64.json):
