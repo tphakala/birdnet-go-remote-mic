@@ -368,12 +368,13 @@ func streamGeometry(s captureStream) Geometry {
 }
 
 // periodEnd dates the end of the period a Read of s just returned: now, less
-// the frames the capture reports that Read left queued, so a period drained
-// from a backlog after a stall carries the time it was captured, not the time
-// it was read. The figure is the library's estimate, which can date periods
-// early for a while after the device stops delivering without an error. Call
-// it right after the Read returns, before any work on the period, so that
-// work does not age the stamp.
+// the frames the capture reports that Read left queued, at most the stream's
+// negotiated BufferFrames (none for a stream that reports no ring), so a
+// period drained from a backlog after a stall carries the time it was
+// captured, not the time it was read. The figure is the library's estimate,
+// which can date periods early for a while after the device stops delivering
+// without an error. Call it right after the Read returns, before any work on
+// the period, so that work does not age the stamp.
 func periodEnd(s captureStream, rate int) time.Time {
 	now := time.Now()
 	// Bounded by the ring, as the library bounds its own estimate, and below
