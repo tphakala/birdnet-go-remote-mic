@@ -5,6 +5,7 @@ package audio
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	capture "github.com/tphakala/go-audio-capture"
@@ -375,7 +376,9 @@ func streamGeometry(s captureStream) Geometry {
 // work does not age the stamp.
 func periodEnd(s captureStream, rate int) time.Time {
 	now := time.Now()
-	q := s.QueuedFrames()
+	// Bounded by the ring, as the library bounds its own estimate, and below
+	// the count whose conversion to nanoseconds would overflow.
+	q := min(int64(s.QueuedFrames()), int64(s.Negotiated().BufferFrames), math.MaxInt64/int64(time.Second))
 	if q <= 0 || rate <= 0 {
 		return now
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -880,19 +881,20 @@ func openFormatCapture(t *testing.T, format capture.Format, stream captureStream
 
 // TestCaptureStampsPeriodEndFromQueuedFrames pins that both capture adapters
 // date each period's end from the time its Read returned less the frames that
-// Read left queued, and that the metered wrapper keeps the stamp.
+// Read left queued, bounded by the negotiated ring, and that the metered
+// wrapper keeps the stamp.
 func TestCaptureStampsPeriodEndFromQueuedFrames(t *testing.T) {
 	// Not parallel: swaps the openStream seam.
 	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
 		t.Run(format.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				src := openFormatCapture(t, format, &queuedStream{
-					neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480},
-					queued: []int{0, 4800, 0},
+					neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480, BufferFrames: 9600},
+					queued: []int{0, 4800, 0, math.MaxInt},
 				})
 				metered := NewMeteredSource(src, &countObserver{})
 				start := time.Now()
-				for i, want := range []time.Duration{0, 100 * time.Millisecond, 0} {
+				for i, want := range []time.Duration{0, 100 * time.Millisecond, 0, 200 * time.Millisecond} {
 					p, err := metered.Read()
 					if err != nil {
 						t.Fatalf("read %d: %v", i, err)
@@ -942,7 +944,7 @@ func TestCaptureReadAllocs(t *testing.T) {
 	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
 		t.Run(format.String(), func(t *testing.T) {
 			src := openFormatCapture(t, format, &queuedStream{
-				neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480},
+				neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480, BufferFrames: 9600},
 				queued: []int{4800},
 			})
 			allocs := testing.AllocsPerRun(100, func() {
