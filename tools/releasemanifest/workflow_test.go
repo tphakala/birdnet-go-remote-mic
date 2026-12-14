@@ -15,21 +15,26 @@ import (
 )
 
 const (
-	workflowPath   = "../../.github/workflows/release.yml"
-	stepPublish    = "Publish the signed release manifest"
-	stepMarkLatest = "Mark the release latest"
-	workflowRepo   = "owner/repo"
+	workflowPath    = "../../.github/workflows/release.yml"
+	vulncheckPath   = "../../.github/workflows/release-vulncheck.yml"
+	stepPublish     = "Publish the signed release manifest"
+	stepMarkLatest  = "Mark the release latest"
+	stepInstallTask = "Install Task"
+	stepVulnGate    = "Check reachable vulnerabilities"
+	stepVulnWeekly  = "Scan the latest release"
+	workflowRepo    = "owner/repo"
 )
 
 type workflowStep struct {
 	Name string `yaml:"name"`
+	Uses string `yaml:"uses"`
 	Run  string `yaml:"run"`
 }
 
-// releaseSteps returns the steps of the release workflow's one job.
-func releaseSteps(t *testing.T) []workflowStep {
+// jobSteps returns the steps of a workflow's one job.
+func jobSteps(t *testing.T, path string) []workflowStep {
 	t.Helper()
-	raw, err := os.ReadFile(workflowPath)
+	raw, err := os.ReadFile(path) //nolint:gosec // a workflow file of this repository
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,15 +44,21 @@ func releaseSteps(t *testing.T) []workflowStep {
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
-		t.Fatalf("parse %s: %v", workflowPath, err)
+		t.Fatalf("parse %s: %v", path, err)
 	}
 	if len(wf.Jobs) != 1 {
-		t.Fatalf("%d jobs in %s, want 1", len(wf.Jobs), workflowPath)
+		t.Fatalf("%d jobs in %s, want 1", len(wf.Jobs), path)
 	}
 	for _, j := range wf.Jobs {
 		return j.Steps
 	}
 	return nil
+}
+
+// releaseSteps returns the steps of the release workflow's one job.
+func releaseSteps(t *testing.T) []workflowStep {
+	t.Helper()
+	return jobSteps(t, workflowPath)
 }
 
 func stepIndex(steps []workflowStep, name string) int {
@@ -74,6 +85,58 @@ func TestWorkflowMarksLatestAfterTheManifest(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "MAKE_LATEST") {
 		t.Error("release.yml still mentions MAKE_LATEST")
+	}
+}
+
+// runsVulnGate reports whether a step's script scans with govulncheck and
+// passes the result to tools/vulngate. govulncheck's JSON mode exits 0 whatever
+// it finds, so a scan without the gate would never fail.
+func runsVulnGate(s workflowStep) bool {
+	return strings.Contains(s.Run, "govulncheck") && strings.Contains(s.Run, "./tools/vulngate")
+}
+
+// TestWorkflowChecksVulnerabilitiesBeforeGoReleaser pins where the release
+// gate runs: after the Go that GoReleaser builds with is set up and after
+// Task (its web build needs it), and before GoReleaser publishes anything.
+func TestWorkflowChecksVulnerabilitiesBeforeGoReleaser(t *testing.T) {
+	t.Parallel()
+	steps := releaseSteps(t)
+	// The last setup-go: one after the gate would build with another Go.
+	setupGo := -1
+	for i, s := range steps {
+		if strings.HasPrefix(s.Uses, "actions/setup-go@") {
+			setupGo = i
+		}
+	}
+	task, gate := stepIndex(steps, stepInstallTask), stepIndex(steps, stepVulnGate)
+	release := slices.IndexFunc(steps, func(s workflowStep) bool {
+		return strings.HasPrefix(s.Uses, "goreleaser/goreleaser-action@")
+	})
+	if setupGo < 0 || task < 0 || gate < 0 || release < 0 {
+		t.Fatalf("setup-go at %d, %q at %d, %q at %d, goreleaser at %d, want all present",
+			setupGo, stepInstallTask, task, stepVulnGate, gate, release)
+	}
+	if setupGo >= task || task >= gate || gate >= release {
+		t.Errorf("last setup-go at %d, %q at %d, %q at %d, goreleaser at %d, want them in that order",
+			setupGo, stepInstallTask, task, stepVulnGate, gate, release)
+	}
+	if !runsVulnGate(steps[gate]) {
+		t.Errorf("%q does not run govulncheck and ./tools/vulngate:\n%s", stepVulnGate, steps[gate].Run)
+	}
+}
+
+// TestReleaseVulncheckScansWithVulngate pins that the weekly scan of the
+// latest release decides through tools/vulngate. The workflow never runs on a
+// pull request, so a scan that lost the gate would stay green unnoticed.
+func TestReleaseVulncheckScansWithVulngate(t *testing.T) {
+	t.Parallel()
+	steps := jobSteps(t, vulncheckPath)
+	i := stepIndex(steps, stepVulnWeekly)
+	if i < 0 {
+		t.Fatalf("no step %q in %s", stepVulnWeekly, vulncheckPath)
+	}
+	if !runsVulnGate(steps[i]) {
+		t.Errorf("%q does not run govulncheck and ./tools/vulngate:\n%s", stepVulnWeekly, steps[i].Run)
 	}
 }
 

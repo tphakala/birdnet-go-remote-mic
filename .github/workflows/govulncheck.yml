@@ -10,7 +10,7 @@ on:
     # database so newly disclosed CVEs in dependencies surface even when the
     # code itself has not changed. It scans the standard library of the Go
     # installed below, which can be newer than the one a published release was
-    # built with.
+    # built with; release-vulncheck.yml covers the published binaries.
     - cron: '0 6 * * 1'
 
 permissions:

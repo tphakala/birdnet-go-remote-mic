@@ -741,7 +741,11 @@ first, or pass `-tags skipfrontend` to compile the Go code against a stub UI
 
 Tagged releases (`v*`) are built by GoReleaser (`.goreleaser.yaml`): Linux
 amd64, arm64 and 32-bit arm tarballs and `.deb` packages, plus the Homebrew
-formula pushed to [tphakala/homebrew-tap](https://github.com/tphakala/homebrew-tap).
+formula pushed to [tphakala/homebrew-tap](https://github.com/tphakala/homebrew-tap). The
+release workflow runs govulncheck on the code it ships and stops before
+publishing when a vulnerability that code calls has a fix; a weekly workflow
+scans the latest release's binaries and fails when a newer Go or module version
+fixes one of their vulnerabilities, a sign that a release is due.
 
 Each release also carries a signed release manifest, `manifest.json` with its
 Ed25519 signature in `manifest.json.sig`. It lists the version, the release
