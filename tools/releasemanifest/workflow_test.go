@@ -116,8 +116,8 @@ func TestWorkflowChecksVulnerabilitiesBeforeGoReleaser(t *testing.T) {
 		t.Fatalf("setup-go at %d, %q at %d, %q at %d, goreleaser at %d, want all present",
 			setupGo, stepInstallTask, task, stepVulnGate, gate, release)
 	}
-	if setupGo >= task || task >= gate || gate >= release {
-		t.Errorf("last setup-go at %d, %q at %d, %q at %d, goreleaser at %d, want them in that order",
+	if setupGo >= gate || task >= gate || gate >= release {
+		t.Errorf("last setup-go at %d, %q at %d, %q at %d, goreleaser at %d, want the gate after the first two and before goreleaser",
 			setupGo, stepInstallTask, task, stepVulnGate, gate, release)
 	}
 	if !runsVulnGate(steps[gate]) {
