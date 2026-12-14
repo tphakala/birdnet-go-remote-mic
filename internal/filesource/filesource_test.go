@@ -427,12 +427,11 @@ func TestCloseUnblocksRead(t *testing.T) {
 func TestReadDoesNotAllocate(t *testing.T) {
 	// Not parallel: MemStats counts allocations process-wide.
 	// 600 Reads span two Ogg page boundaries of the Opus fixture (254
-	// packets per page), so an allocation per page shows at least twice
-	// in any window. The fixture holds every window without looping.
+	// packets per page), so an allocation per page shows twice.
 	const (
-		reads   = 600
-		windows = 3
-		frames  = (1 + windows*reads + 10) * periodFrames
+		reads    = 600
+		attempts = 5
+		frames   = (1 + reads + 10) * periodFrames
 	)
 	pcm := noise(frames, 2)
 	for _, tc := range []struct {
@@ -447,41 +446,43 @@ func TestReadDoesNotAllocate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeFile(t, t.TempDir(), tc.file, tc.data)
 			synctest.Test(t, func(t *testing.T) {
-				var rec recorder
-				s, err := Open(cfgFor(path, &rec))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer closeQuiet(s)
-				// One warm-up read: the decoders allocate nothing after
-				// their first read. A blocking select allocates a sudog
-				// only when its P's cache and the central cache, which a
-				// GC empties, are both empty, so pin one P as AllocsPerRun
-				// does and let the warm-up read fill its cache after a GC.
+				// A blocking select allocates a sudog only when its P's
+				// cache and the central cache, which a GC empties, are both
+				// empty, so pin one P as AllocsPerRun does.
 				defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-				runtime.GC()
-				readN(t, s, 1)
-				// Sum rather than average, which rounds a few allocations
-				// down to zero. MemStats counts the whole process, which
-				// rarely allocates outside Read (more often under the race
-				// detector), so allow one per window and pass on the first
-				// clean window. An allocation in Read itself, per read or
-				// per page, exceeds that in every window.
+				// MemStats counts the whole process, which now and then
+				// allocates outside Read (more often under the race
+				// detector), so pass on the first attempt with none. Each
+				// attempt opens its own source, so an allocation in Read,
+				// even a one-time one after the warm-up, shows in every
+				// attempt.
 				var n uint64
-				for range windows {
-					if n = mallocsOver(t, s, reads); n <= 1 {
+				for range attempts {
+					if n = readMallocs(t, path, reads); n == 0 {
 						return
 					}
 				}
-				t.Fatalf("allocs over %d Reads = %d in the last of %d windows, want at most 1 in one", reads, n, windows)
+				t.Fatalf("allocs over %d Reads = %d in the last of %d attempts, want 0 in one", reads, n, attempts)
 			})
 		})
 	}
 }
 
-// mallocsOver counts the process-wide allocations during n Reads of s.
-func mallocsOver(t *testing.T, s *Source, n int) uint64 {
+// readMallocs opens path, makes one warm-up Read, and sums the process-wide
+// allocations over the next n Reads. Summing rather than averaging keeps a
+// few allocations from rounding down to zero. The decoders allocate nothing
+// after their first read, and the GC before the warm-up lets that read refill
+// the sudog cache a blocking select would otherwise allocate.
+func readMallocs(t *testing.T, path string, n int) uint64 {
 	t.Helper()
+	var rec recorder
+	s, err := Open(cfgFor(path, &rec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeQuiet(s)
+	runtime.GC()
+	readN(t, s, 1)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	for range n {
