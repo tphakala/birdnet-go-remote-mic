@@ -882,29 +882,34 @@ func openFormatCapture(t *testing.T, format capture.Format, stream captureStream
 // TestCaptureStampsPeriodEndFromQueuedFrames pins that both capture adapters
 // date each period's end from the time its Read returned less the frames that
 // Read left queued, bounded by the negotiated ring, and that the metered
-// wrapper keeps the stamp.
+// wrapper keeps the stamp. Each Read takes wait on the fake clock, so a clock
+// read moved before the stream Read is caught for both adapters.
 func TestCaptureStampsPeriodEndFromQueuedFrames(t *testing.T) {
 	// Not parallel: swaps the openStream seam.
 	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
 		t.Run(format.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				const wait = 20 * time.Millisecond
 				src := openFormatCapture(t, format, &queuedStream{
 					neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480, BufferFrames: 9600},
+					wait:   wait,
 					queued: []int{0, 4800, 0, math.MaxInt},
 				})
 				metered := NewMeteredSource(src, &countObserver{})
 				start := time.Now()
-				for i, want := range []time.Duration{0, 100 * time.Millisecond, 0, 200 * time.Millisecond} {
+				for i, back := range []time.Duration{0, 100 * time.Millisecond, 0, 200 * time.Millisecond} {
 					p, err := metered.Read()
 					if err != nil {
 						t.Fatalf("read %d: %v", i, err)
 					}
+					// The Read returned after i+1 waits; the stamp is that less the back-date.
+					want := time.Duration(i+1)*wait - back
 					if p.Captured.IsZero() {
-						t.Errorf("read %d: got an unstamped period, want %v before start", i, want)
+						t.Errorf("read %d: got an unstamped period, want %v after start", i, want)
 						continue
 					}
-					if !p.Captured.Equal(start.Add(-want)) {
-						t.Errorf("read %d: got %v before start, want %v", i, start.Sub(p.Captured), want)
+					if got := p.Captured.Sub(start); got != want {
+						t.Errorf("read %d: got %v after start, want %v", i, got, want)
 					}
 				}
 			})
