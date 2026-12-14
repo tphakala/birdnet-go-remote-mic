@@ -6,7 +6,8 @@ name: release vulncheck
 # latest release is what update checks install.
 #
 # A red run means the latest release ships a vulnerability that a newer Go or
-# module version fixes: a release is due. It stays red until such a release is
+# module version fixes: a new release is due, cut after the Go patch is out or
+# after the module is updated on main. It stays red until such a release is
 # latest, which is expected after every Go security patch. Releases are
 # stripped, so every vulnerability of a linked module counts as present; that
 # is why this can be red while the release gate (which checks reachability)
