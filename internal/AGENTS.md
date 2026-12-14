@@ -16,7 +16,10 @@ not break.
   driver granted. `Geometry.BufferFrames` is a minimum the driver may
   shorten; the appliance asks for 500 ms (`cmd/remotemic/geometry.go`), and
   the fan-out and subscriber queues are sized from the granted ring
-  (`FanoutDepth`, `pipeline.SubscriberDepth`).
+  (`FanoutDepth`, `pipeline.SubscriberDepth`). The capture adapters stamp
+  `Period.Captured` (the period end) from the read time less
+  `Stream.QueuedFrames`, before any format reduction; the fan-out stamps only
+  a period that arrives without one.
 - `filesource`: an `audio.Source` that plays a FLAC, Opus or WAV file, or a
   directory of them in name order (re-listed every pass, not recursive), in a
   loop, standing in for a sound card (platform-neutral; `cmd/remotemic` opens

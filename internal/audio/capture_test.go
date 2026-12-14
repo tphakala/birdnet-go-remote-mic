@@ -6,9 +6,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	capture "github.com/tphakala/go-audio-capture"
 
@@ -31,6 +34,7 @@ func (s *stubStream) Read(buf []byte) (int, error) {
 func (s *stubStream) Close() error       { s.closed = true; return nil }
 func (s *stubStream) Xruns() uint64      { return s.xruns }
 func (s *stubStream) LostFrames() uint64 { return 0 }
+func (s *stubStream) QueuedFrames() int  { return 0 }
 
 func swapOpenStream(neg capture.Config) (stub *stubStream, restore func()) {
 	stub = &stubStream{neg: neg}
@@ -216,6 +220,7 @@ func (s *twoChanStub) Read(buf []byte) (int, error) {
 func (s *twoChanStub) Close() error       { s.closed = true; return nil }
 func (s *twoChanStub) Xruns() uint64      { return 0 }
 func (s *twoChanStub) LostFrames() uint64 { return 0 }
+func (s *twoChanStub) QueuedFrames() int  { return 0 }
 
 func TestOpenCaptureOpensAtResolvedCountUnselected(t *testing.T) {
 	// A stereo-only device (opens only at 2 channels) with a single-channel
@@ -286,6 +291,7 @@ func (s *s32Stream) Read(buf []byte) (int, error) {
 func (s *s32Stream) Close() error       { s.closed = true; return nil }
 func (s *s32Stream) Xruns() uint64      { return s.xruns }
 func (s *s32Stream) LostFrames() uint64 { return 0 }
+func (s *s32Stream) QueuedFrames() int  { return 0 }
 
 func TestOpenCaptureFallsBackToS32AndDownconverts(t *testing.T) {
 	// The device rejects S16 (here with a rate error, which must NOT short-circuit
@@ -367,6 +373,7 @@ func (s *s243Stream) Read(buf []byte) (int, error) {
 func (s *s243Stream) Close() error       { s.closed = true; return nil }
 func (s *s243Stream) Xruns() uint64      { return 0 }
 func (s *s243Stream) LostFrames() uint64 { return 0 }
+func (s *s243Stream) QueuedFrames() int  { return 0 }
 
 func TestOpenCaptureFallsBackToS243LEAndDownconverts(t *testing.T) {
 	// The Apogee HypeMiC (issue #76) exposes only native 24-bit packed capture, so
@@ -452,6 +459,7 @@ func (s *s24leStream) Read(buf []byte) (int, error) {
 func (s *s24leStream) Close() error       { s.closed = true; return nil }
 func (s *s24leStream) Xruns() uint64      { return 0 }
 func (s *s24leStream) LostFrames() uint64 { return 0 }
+func (s *s24leStream) QueuedFrames() int  { return 0 }
 
 func TestOpenCaptureFallsBackToS24LEAndDownconverts(t *testing.T) {
 	// A 24-in-32 interface: S16 and S32 fail and the device opens in S24_LE, before
@@ -778,6 +786,7 @@ func (s *lossyStream) Read([]byte) (int, error) {
 func (s *lossyStream) Close() error       { return nil }
 func (s *lossyStream) Xruns() uint64      { return 0 }
 func (s *lossyStream) LostFrames() uint64 { return s.lost }
+func (s *lossyStream) QueuedFrames() int  { return 0 }
 
 // TestCaptureLostFramesLeaveGapInStreamPosition pins that the frames the
 // capture reports lost in the Read that recovered move that Read's period, and
@@ -788,26 +797,10 @@ func TestCaptureLostFramesLeaveGapInStreamPosition(t *testing.T) {
 	// Not parallel: swaps the openStream seam.
 	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
 		t.Run(format.String(), func(t *testing.T) {
-			prev := openStream
-			openStream = func(cfg capture.Config) (captureStream, error) {
-				if cfg.Format != format {
-					return nil, &capture.BadFormatError{Channels: cfg.Channels}
-				}
-				return &lossyStream{
-					neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480},
-					script: []lossyRead{{480, 0}, {480, 0}, {300, 1377}, {480, 0}},
-				}, nil
-			}
-			defer func() { openStream = prev }()
-
-			src, got, err := OpenCaptureAt(&config.Device{Device: testDevID, Rate: 48000, Format: testFmtS16, Streams: []config.Stream{{Channels: []int{2}}}}, 2, Geometry{})
-			if err != nil {
-				t.Fatalf("OpenCaptureAt: %v", err)
-			}
-			defer func() { _ = src.Close() }()
-			if got != format {
-				t.Fatalf("negotiated format = %v, want %v", got, format)
-			}
+			src := openFormatCapture(t, format, &lossyStream{
+				neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480},
+				script: []lossyRead{{480, 0}, {480, 0}, {300, 1377}, {480, 0}},
+			})
 			f, cons := NewFanout(NewMeteredSource(src, &countObserver{}), "dev", fanoutBuffer, always(new(atomic.Uint64)))
 			sel := NewSelectingSource(cons[0], 2, []int{2})
 			// Four periods fit the fan-out queue, so Run queues them all and
@@ -830,6 +823,157 @@ func TestCaptureLostFramesLeaveGapInStreamPosition(t *testing.T) {
 			}
 			if _, err := sel.Read(); !errors.Is(err, io.EOF) {
 				t.Errorf("after the script: got %v, want io.EOF", err)
+			}
+		})
+	}
+}
+
+// queuedStream is a captureStream whose every Read takes wait, returns a full
+// period and then reports the next count from queued, cycled, as its
+// QueuedFrames, the way go-audio-capture updates the figure before its Read
+// returns. wait is meant for a synctest bubble, where it advances the fake
+// clock; leave it zero outside one.
+type queuedStream struct {
+	neg    capture.Config
+	wait   time.Duration
+	queued []int
+	next   int
+	last   int
+}
+
+func (s *queuedStream) Negotiated() capture.Config { return s.neg }
+func (s *queuedStream) Start() error               { return nil }
+func (s *queuedStream) Read([]byte) (int, error) {
+	if s.wait > 0 {
+		time.Sleep(s.wait) // models capture time on the bubble's fake clock
+	}
+	s.last = s.queued[s.next]
+	s.next = (s.next + 1) % len(s.queued)
+	return s.neg.PeriodFrames, nil
+}
+func (s *queuedStream) QueuedFrames() int  { return s.last }
+func (s *queuedStream) Close() error       { return nil }
+func (s *queuedStream) Xruns() uint64      { return 0 }
+func (s *queuedStream) LostFrames() uint64 { return 0 }
+
+// openFormatCapture swaps the openStream seam for one that serves stream to a
+// format probe for format, and opens a two-channel capture through it.
+func openFormatCapture(t *testing.T, format capture.Format, stream captureStream) Source {
+	t.Helper()
+	prev := openStream
+	openStream = func(cfg capture.Config) (captureStream, error) {
+		if cfg.Format != format {
+			return nil, &capture.BadFormatError{Channels: cfg.Channels}
+		}
+		return stream, nil
+	}
+	t.Cleanup(func() { openStream = prev })
+	src, got, err := OpenCaptureAt(&config.Device{Device: testDevID, Rate: 48000, Format: testFmtS16, Streams: []config.Stream{{Channels: []int{1, 2}}}}, 2, Geometry{})
+	if err != nil {
+		t.Fatalf("OpenCaptureAt: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+	if got != format {
+		t.Fatalf("negotiated format = %v, want %v", got, format)
+	}
+	return src
+}
+
+// TestCaptureStampsPeriodEndFromQueuedFrames pins that both capture adapters
+// date each period's end from the time its Read returned less the frames that
+// Read left queued, bounded by the negotiated ring, and that the metered
+// wrapper keeps the stamp. Each Read takes wait on the fake clock, so a clock
+// read moved before the stream Read is caught for both adapters.
+func TestCaptureStampsPeriodEndFromQueuedFrames(t *testing.T) {
+	// Not parallel: swaps the openStream seam.
+	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
+		t.Run(format.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const wait = 20 * time.Millisecond
+				src := openFormatCapture(t, format, &queuedStream{
+					neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480, BufferFrames: 9600},
+					wait:   wait,
+					queued: []int{0, 4800, 0, math.MaxInt},
+				})
+				metered := NewMeteredSource(src, &countObserver{})
+				start := time.Now()
+				for i, back := range []time.Duration{0, 100 * time.Millisecond, 0, 200 * time.Millisecond} {
+					p, err := metered.Read()
+					if err != nil {
+						t.Fatalf("read %d: %v", i, err)
+					}
+					// The Read returned after i+1 waits; the stamp is that less the back-date.
+					want := time.Duration(i+1)*wait - back
+					if p.Captured.IsZero() {
+						t.Errorf("read %d: got an unstamped period, want %v after start", i, want)
+						continue
+					}
+					if got := p.Captured.Sub(start); got != want {
+						t.Errorf("read %d: got %v after start, want %v", i, got, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestPeriodEndNeverDatesAhead pins that a stream reporting a queue and a
+// ring too large to convert to nanoseconds still gets a stamp before the read
+// time, not one wrapped into the future.
+func TestPeriodEndNeverDatesAhead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := &queuedStream{neg: capture.Config{BufferFrames: math.MaxInt}, last: math.MaxInt}
+		now := time.Now()
+		if end := periodEnd(s, 48000); !end.Before(now) {
+			t.Errorf("got stamp %v after the read time, want before it", end.Sub(now))
+		}
+	})
+}
+
+// TestConvertingSourceStampsBetweenReadAndReduction pins that the converting
+// adapter reads the clock after the stream Read returns and before the format
+// reduction, so neither the reduction nor the wait for the period moves the
+// stamp.
+func TestConvertingSourceStampsBetweenReadAndReduction(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		n := capture.Config{Rate: 48000, Channels: 1, PeriodFrames: 480}
+		reduce := func(dst, src []byte) int {
+			time.Sleep(50 * time.Millisecond) // a slow reduction on the fake clock
+			return downconvertS32ToS16(dst, src)
+		}
+		src := newConvertingSource(&queuedStream{neg: n, wait: 20 * time.Millisecond, queued: []int{0}}, n, capture.FormatS32LE, reduce)
+		start := time.Now()
+		p, err := src.Read()
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if want := start.Add(20 * time.Millisecond); !p.Captured.Equal(want) {
+			t.Errorf("got Captured %v after start, want %v", p.Captured.Sub(start), want.Sub(start))
+		}
+	})
+}
+
+// TestCaptureReadAllocs pins that a Read of either capture adapter, back-date
+// included, allocates nothing.
+func TestCaptureReadAllocs(t *testing.T) {
+	// Not parallel: AllocsPerRun counts process-wide, and the test swaps the
+	// openStream seam.
+	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
+		t.Run(format.String(), func(t *testing.T) {
+			src := openFormatCapture(t, format, &queuedStream{
+				neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480, BufferFrames: 9600},
+				queued: []int{4800},
+			})
+			allocs := testing.AllocsPerRun(100, func() {
+				p, err := src.Read()
+				if err != nil || p.Frames != 480 {
+					t.Fatalf("Read: got %d frames, %v; want 480 frames", p.Frames, err)
+				}
+			})
+			if allocs != 0 {
+				t.Errorf("got %v allocs per Read, want 0", allocs)
 			}
 		})
 	}

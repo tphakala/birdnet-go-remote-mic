@@ -72,8 +72,8 @@ func FanoutDepth(g Geometry, rate int) int {
 // allocates nothing per period here and never wakes an idle stream's stage.
 // The stage does not need the idle stretch to be visible: it resets its
 // encoder on the play session its gate reports (see pipeline.Gate). Each
-// period sent is tagged with the play session it was sent for and the time it
-// was read from the capture, so a stage that has fallen behind drops what was
+// period sent is tagged with the play session it was sent for and its capture
+// time (see Period.Captured), so a stage that has fallen behind drops what was
 // queued for an earlier play session and stamps the rest with their capture
 // time. It also carries the period's stream position (Period.Pos), counted
 // over every period read and the frames the capture lost between them, so a
@@ -211,12 +211,9 @@ func (f *Fanout) distribute(p Period) {
 			}
 		}
 		if !copied {
-			// Stamped before the copy, so a large ultrasonic period's copy does
-			// not delay its capture time. An upstream that already stamped the
-			// period knows its capture time better than this read does, so its
-			// stamp is kept (as pipeline.Gate keeps it). A backlog read after a
-			// stall is stamped late by up to the ring length; the capture cannot
-			// report when queued frames were captured (tphakala/go-audio-capture#46).
+			// An upstream stamp is kept (as pipeline.Gate keeps it). A period
+			// without one is stamped before the copy, so a large ultrasonic
+			// period's copy does not delay its capture time.
 			captured := p.Captured
 			if captured.IsZero() {
 				captured = time.Now()
