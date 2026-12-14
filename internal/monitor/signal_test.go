@@ -871,6 +871,7 @@ func TestSignalEmptyWindowsKeepPresenceAndClearDwells(t *testing.T) {
 // reads as the floor, so stuck-at-zero still raises, about 1 s later than the
 // zero dwell alone.
 func TestRunSignalStoppedCaptureRaisesZeroAfterGrace(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		hub := levels.NewHub()
 		m := hub.Meter("x", 1)
