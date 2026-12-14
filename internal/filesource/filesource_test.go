@@ -446,16 +446,13 @@ func TestReadDoesNotAllocate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeFile(t, t.TempDir(), tc.file, tc.data)
 			synctest.Test(t, func(t *testing.T) {
-				// A blocking select allocates a sudog only when its P's
-				// cache and the central cache, which a GC empties, are both
-				// empty, so pin one P as AllocsPerRun does.
+				// One P, as AllocsPerRun pins, so the measured Reads use the
+				// sudog cache the warm-up filled (see readMallocs).
 				defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 				// MemStats counts the whole process, which now and then
-				// allocates outside Read (more often under the race
-				// detector), so pass on the first attempt with none. Each
-				// attempt opens its own source, so an allocation in Read,
-				// even a one-time one after the warm-up, shows in every
-				// attempt.
+				// allocates outside Read, so pass on the first attempt with
+				// none. Each attempt opens its own source, so an allocation
+				// in Read shows in every attempt.
 				var n uint64
 				for range attempts {
 					if n = readMallocs(t, path, reads); n == 0 {
@@ -471,8 +468,9 @@ func TestReadDoesNotAllocate(t *testing.T) {
 // readMallocs opens path, makes one warm-up Read, and sums the process-wide
 // allocations over the next n Reads. Summing rather than averaging keeps a
 // few allocations from rounding down to zero. The decoders allocate nothing
-// after their first read, and the GC before the warm-up lets that read refill
-// the sudog cache a blocking select would otherwise allocate.
+// after their first read. A blocking select allocates a sudog only when its
+// P's cache and the central cache, which a GC empties, are both empty, so the
+// GC comes before the warm-up read, which refills the cache.
 func readMallocs(t *testing.T, path string, n int) uint64 {
 	t.Helper()
 	var rec recorder
