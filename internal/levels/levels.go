@@ -152,15 +152,15 @@ func (m *Meter) Observe(pcm []byte) {
 // sample drains the accumulators and returns the window's per-channel levels
 // and whether any channel counted a frame (audio; digital silence counts). The
 // hub decides what a window without audio reports (namedMeter.sample). A
-// zero-count channel reads the floor: Observe adds count before peak and sample
-// swaps peak before count, so a peak or clip flag there belongs to a period
-// counted in an earlier window and is dropped. The Swaps are not one atomic step,
-// so a sample racing Observe may shift a sliver of a channel's energy across its
-// 100 ms window boundary; each channel is deinterleaved into its own
-// accumulator, so energy never crosses between channels, and there is only ever
-// one sampler, so no window is double-counted. That jitter is invisible on a VU
-// meter. It runs on the sampler goroutine, not the hot path, so the per-call
-// slice allocation is fine.
+// zero-count channel reads the floor and drops any energy, peak or clip flag in
+// it: the swaps are not one atomic step, so those belong to a period whose
+// frames were counted in a neighbouring window. Otherwise a sample racing
+// Observe may shift a sliver of a channel's energy across its 100 ms window
+// boundary; each channel is deinterleaved into its own accumulator, so energy
+// never crosses between channels, and there is only ever one sampler, so no
+// window is double-counted. That jitter is invisible on a VU meter. It runs on
+// the sampler goroutine, not the hot path, so the per-call slice allocation is
+// fine.
 func (m *Meter) sample(name string) (d DeviceLevels, audio bool) {
 	chans := make([]ChannelLevels, len(m.ch))
 	for c := range m.ch {
