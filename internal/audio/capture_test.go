@@ -917,6 +917,20 @@ func TestCaptureStampsPeriodEndFromQueuedFrames(t *testing.T) {
 	}
 }
 
+// TestPeriodEndNeverDatesAhead pins that a stream reporting a queue and a
+// ring too large to convert to nanoseconds still gets a stamp before the read
+// time, not one wrapped into the future.
+func TestPeriodEndNeverDatesAhead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := &queuedStream{neg: capture.Config{BufferFrames: math.MaxInt}, last: math.MaxInt}
+		now := time.Now()
+		if end := periodEnd(s, 48000); !end.Before(now) {
+			t.Errorf("got stamp %v after the read time, want before it", end.Sub(now))
+		}
+	})
+}
+
 // TestConvertingSourceStampsBetweenReadAndReduction pins that the converting
 // adapter reads the clock after the stream Read returns and before the format
 // reduction, so neither the reduction nor the wait for the period moves the
