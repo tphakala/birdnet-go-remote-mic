@@ -427,10 +427,12 @@ func TestCloseUnblocksRead(t *testing.T) {
 func TestReadDoesNotAllocate(t *testing.T) {
 	// Not parallel: MemStats counts allocations process-wide.
 	// 600 Reads span two Ogg page boundaries of the Opus fixture (254
-	// packets per page), so an allocation per page shows twice.
+	// packets per page), so an allocation per page shows at least twice
+	// in any window. The fixture holds every window without looping.
 	const (
-		reads  = 600
-		frames = (1 + reads + 10) * periodFrames
+		reads   = 600
+		windows = 3
+		frames  = (1 + windows*reads + 10) * periodFrames
 	)
 	pcm := noise(frames, 2)
 	for _, tc := range []struct {
@@ -440,6 +442,7 @@ func TestReadDoesNotAllocate(t *testing.T) {
 	}{
 		{"flac", "a.flac", flacBytes(t, testRate, 2, 16, pcm)},
 		{"opus", "a.opus", opusBytes(t, 48000, 2, pcm)},
+		{"wav", "a.wav", wavBytes(t, testRate, 2, 16, pcm)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeFile(t, t.TempDir(), tc.file, tc.data)
@@ -460,18 +463,27 @@ func TestReadDoesNotAllocate(t *testing.T) {
 				readN(t, s, 1)
 				// Sum rather than average, which rounds a few allocations
 				// down to zero. MemStats counts the whole process, which
-				// rarely allocates once outside Read, so allow one.
-				var before, after runtime.MemStats
-				runtime.ReadMemStats(&before)
-				for range reads {
-					if _, err := s.Read(); err != nil {
-						t.Fatal(err)
+				// rarely allocates outside Read (more often under the race
+				// detector), so allow one per window and pass on the first
+				// clean window. An allocation in Read itself, per read or
+				// per page, exceeds that in every window.
+				got := make([]uint64, 0, windows)
+				for range windows {
+					var before, after runtime.MemStats
+					runtime.ReadMemStats(&before)
+					for range reads {
+						if _, err := s.Read(); err != nil {
+							t.Fatal(err)
+						}
 					}
+					runtime.ReadMemStats(&after)
+					n := after.Mallocs - before.Mallocs
+					if n <= 1 {
+						return
+					}
+					got = append(got, n)
 				}
-				runtime.ReadMemStats(&after)
-				if got := after.Mallocs - before.Mallocs; got > 1 {
-					t.Fatalf("allocs over %d Reads = %d, want at most 1", reads, got)
-				}
+				t.Fatalf("allocs over %d Reads in each of %d windows = %v, want at most 1 in one", reads, windows, got)
 			})
 		})
 	}
