@@ -1,0 +1,61 @@
+name: release vulncheck
+
+# Scans the binaries of the latest release for known vulnerabilities.
+# govulncheck.yml scans the source with the newest Go, but a published release
+# keeps the Go and modules it was built with until the next release, and the
+# latest release is what update checks install.
+#
+# A red run means the latest release ships a vulnerability that a newer Go or
+# module version fixes: a new release is due, cut after the Go patch is out or
+# after the module is updated on main. It stays red until such a release is
+# latest, which is expected after every Go security patch. Releases are
+# stripped, so every vulnerability of a linked module counts as present; that
+# is why this can be red while the release gate (which checks reachability)
+# passed. All three targets are scanned because binary mode filters advisories
+# per GOARCH.
+
+on:
+  schedule:
+    # Weekly, Monday 06:00 UTC, alongside govulncheck.yml.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest-release:
+    name: Latest release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Builds the tools only; the scanned Go version comes from each binary.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          check-latest: true
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Scan the latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "Latest release: $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*_linux_*.tar.gz' --dir "$RUNNER_TEMP/archives"
+          for archive in "$RUNNER_TEMP"/archives/*.tar.gz; do
+            target=${archive##*_linux_}
+            target=linux-${target%.tar.gz}
+            mkdir -p "$RUNNER_TEMP/bin/$target"
+            tar -xzf "$archive" -C "$RUNNER_TEMP/bin/$target" remote-mic
+            govulncheck -mode=binary -format json "$RUNNER_TEMP/bin/$target/remote-mic" > "$RUNNER_TEMP/$target.json"
+          done
+          go run ./tools/vulngate -summary "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP"/linux-*.json

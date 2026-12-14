@@ -200,6 +200,14 @@ under a new file name beside `manifest.json`, since installed appliances keep
 fetching that one. Rotate the key by shipping the new public key in `keys.go`
 first, then switching the secret.
 
+Before GoReleaser, the release job runs `tools/vulngate` over a govulncheck
+source scan of `./cmd/remotemic`, so a release whose code calls a
+vulnerability with a fix stops unpublished: update Go or the module on main
+and tag again (a stale Go from setup-go needs only a rerun).
+`release-vulncheck.yml` scans the latest release's binaries weekly; red there
+means a new release is due, cut after the Go patch is out or after the named
+module is updated on main.
+
 Self-updated appliances keep the units their original install wrote, the
 installed (older) binary is the updater that checks the new one, and
 recovery after a power loss runs in the new, unconfirmed binary. So these

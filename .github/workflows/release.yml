@@ -45,6 +45,28 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install Task
         run: npm install --global @go-task/cli@${{ env.TASK_VERSION }}
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      # Stop the release before GoReleaser publishes when the code that ships
+      # calls a known vulnerability, in the standard library or a module, that
+      # has a fix. It scans with the Go set up above, so a stale patch from
+      # setup-go's fallback fails here. It scans ./cmd/remotemic the way
+      # GoReleaser builds it: CGO off, each release target (keep this list in
+      # step with .goreleaser.yaml), and the real web embed, hence
+      # `task web:build`, which GoReleaser's before hook repeats. Output goes to
+      # RUNNER_TEMP because GoReleaser refuses a dirty tree. A finding with no
+      # fix is only a warning in the job summary. When this fails, update Go or
+      # the module on main and tag again; for a stale Go simply rerun, since
+      # nothing has been published yet.
+      - name: Check reachable vulnerabilities
+        run: |
+          set -euo pipefail
+          task web:build
+          for arch in amd64 arm64 arm; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOARM=6 \
+              govulncheck -format json ./cmd/remotemic > "$RUNNER_TEMP/linux-$arch.json"
+          done
+          go run ./tools/vulngate -summary "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP"/linux-*.json
       # Quick pre-release gate. The full race + web suite already ran on this
       # commit when it landed on main (a tag is cut from main); this is cheap
       # insurance that the tagged tree still builds and passes unit tests.
