@@ -467,26 +467,30 @@ func TestReadDoesNotAllocate(t *testing.T) {
 				// detector), so allow one per window and pass on the first
 				// clean window. An allocation in Read itself, per read or
 				// per page, exceeds that in every window.
-				got := make([]uint64, 0, windows)
+				var n uint64
 				for range windows {
-					var before, after runtime.MemStats
-					runtime.ReadMemStats(&before)
-					for range reads {
-						if _, err := s.Read(); err != nil {
-							t.Fatal(err)
-						}
-					}
-					runtime.ReadMemStats(&after)
-					n := after.Mallocs - before.Mallocs
-					if n <= 1 {
+					if n = mallocsOver(t, s, reads); n <= 1 {
 						return
 					}
-					got = append(got, n)
 				}
-				t.Fatalf("allocs over %d Reads in each of %d windows = %v, want at most 1 in one", reads, windows, got)
+				t.Fatalf("allocs over %d Reads = %d in the last of %d windows, want at most 1 in one", reads, n, windows)
 			})
 		})
 	}
+}
+
+// mallocsOver counts the process-wide allocations during n Reads of s.
+func mallocsOver(t *testing.T, s *Source, n int) uint64 {
+	t.Helper()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range n {
+		if _, err := s.Read(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	return after.Mallocs - before.Mallocs
 }
 
 func TestFramesDurationLong(t *testing.T) {
