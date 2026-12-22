@@ -51,24 +51,25 @@ func TestProviderDeviceCounters(t *testing.T) {
 	}
 	// Distinct gens on the serving runtimes so the test pins that deviceCounters
 	// carries rt.gen into DeviceCounters.Gen (a regression hardcoding Gen 0 would
-	// fail). The device-level dropped figure is the sum of its streams' counters
-	// (droppedTotal), so each runtime carries one stream holding the drops; the
-	// overrun figure comes from the device's capture source.
+	// fail). The device-level drop figures are the sums of its streams' counters
+	// (drops), so each runtime carries one stream holding the drops; the overrun
+	// figure comes from the device's capture source.
 	a := &deviceRuntime{dev: config.Device{Name: "orchard"}, gen: 5, state: mgmtserver.StateServing, streams: []*streamRuntime{{}}, src: newOverrunCapture(3)}
-	a.streams[0].dropped.Store(42)
+	a.streams[0].stageDropped.Store(42)
+	a.streams[0].clientDropped.Store(17)
 	b := &deviceRuntime{dev: config.Device{Name: "bats", Device: "file:/srv/audio"}, gen: 8, state: mgmtserver.StateServing, streams: []*streamRuntime{{}}}
 	// A disabled and a failed device carry (possibly frozen) counters but must be
 	// excluded, so the monitor sees them go absent and resolves any active drops
-	// condition rather than clearing it with a misleading "client keeping up".
+	// condition rather than clearing it with a misleading "no longer dropping".
 	disabled := &deviceRuntime{dev: config.Device{Name: "attic"}, state: mgmtserver.StateDisabled, streams: []*streamRuntime{{}}}
-	disabled.streams[0].dropped.Store(99)
+	disabled.streams[0].stageDropped.Store(99)
 	failed := &deviceRuntime{dev: config.Device{Name: "cellar"}, state: mgmtserver.StateFailed, streams: []*streamRuntime{{}}}
-	failed.streams[0].dropped.Store(7)
+	failed.streams[0].clientDropped.Store(7)
 	p.setDevices([]*deviceRuntime{a, disabled, b, failed})
 	got := p.deviceCounters()
 	if len(got) != 2 ||
-		got[0].Name != "orchard" || got[0].Gen != 5 || got[0].Dropped != 42 || got[0].Overruns != 3 ||
-		got[1].Name != "bats" || got[1].Gen != 8 || got[1].Dropped != 0 || got[1].Overruns != 0 {
+		got[0].Name != "orchard" || got[0].Gen != 5 || got[0].StageDropped != 42 || got[0].ClientDropped != 17 || got[0].Overruns != 3 ||
+		got[1].Name != "bats" || got[1].Gen != 8 || got[1].StageDropped != 0 || got[1].ClientDropped != 0 || got[1].Overruns != 0 {
 		t.Errorf("deviceCounters = %+v, want only the two serving devices with their gens and counters", got)
 	}
 	// The monitor words a file source's overruns for it, so the flag must come
@@ -79,8 +80,8 @@ func TestProviderDeviceCounters(t *testing.T) {
 }
 
 func TestDeviceRuntimeAggregatesStreamDrops(t *testing.T) {
-	// A device's droppedTotal sums its streams' counters, and status() reports that
-	// sum plus each stream's own figure. Exercises the 2+ stream path that the
+	// A device's droppedTotal sums both drop counters of its streams, and status()
+	// reports that sum plus each stream's own figure. Exercises the 2+ stream path that the
 	// single-stream fixtures elsewhere do not.
 	rt := &deviceRuntime{
 		dev:      config.Device{Name: "iface", Streams: []config.Stream{{Path: "/a"}, {Path: "/b"}}},
@@ -92,11 +93,12 @@ func TestDeviceRuntimeAggregatesStreamDrops(t *testing.T) {
 			{stream: config.Stream{Path: "/b"}},
 		},
 	}
-	rt.streams[0].dropped.Store(5)
-	rt.streams[1].dropped.Store(2)
+	rt.streams[0].stageDropped.Store(3)
+	rt.streams[0].clientDropped.Store(2)
+	rt.streams[1].clientDropped.Store(2)
 
 	if got := rt.droppedTotal(); got != 7 {
-		t.Errorf("droppedTotal() = %d, want 7 (5+2)", got)
+		t.Errorf("droppedTotal() = %d, want 7 (3+2+2)", got)
 	}
 	ds := rt.status()
 	if ds.DroppedFrames != 7 {

@@ -121,17 +121,18 @@ func main() {
 
 // streamRuntime bundles one stream fanned out from a device's shared capture: its
 // selecting source (the device's channels it carries), its pipeline stage, its
-// frame feed and its RTSP track. dropped counts audio lost for this stream,
-// whether the fan-out dropped a period (its encoder is slow) or a client's queue
-// dropped a frame (that client is slow; one count per client per frame); the
-// device sums them for the host monitor.
+// frame feed and its RTSP track. Audio lost for this stream is counted by where
+// it was lost: stageDropped counts the periods the fan-out dropped because the
+// stage was too slow to take them, clientDropped the frames dropped at a full
+// client queue (one count per client per frame).
 type streamRuntime struct {
-	stream  config.Stream
-	src     audio.Source
-	stage   pipeline.Stage
-	frames  *rtspserver.Feed
-	track   *rtspserver.Track
-	dropped atomic.Uint64
+	stream        config.Stream
+	src           audio.Source
+	stage         pipeline.Stage
+	frames        *rtspserver.Feed
+	track         *rtspserver.Track
+	stageDropped  atomic.Uint64
+	clientDropped atomic.Uint64
 	// encoded records that this stream's stage has emitted an encoded frame,
 	// which happens only while a client plays it (see pipeline.Stage). An
 	// unattended retry after this stream's encode fault waits for it before its
@@ -140,16 +141,21 @@ type streamRuntime struct {
 	encoded atomic.Bool
 }
 
+// droppedTotal is all audio lost for the stream, the figure the API reports.
+func (sr *streamRuntime) droppedTotal() uint64 {
+	return sr.stageDropped.Load() + sr.clientDropped.Load()
+}
+
 // noteDropped adds the drops a Feed.Push reported (one per client whose queue
-// was full) to the stream's counter, and logs at the first drop and then once
-// per 50 more, however they arrive. dev names the device for the log line.
+// was full) to the stream's client counter, and logs at the first drop and then
+// once per 50 more, however they arrive. dev names the device for the log line.
 func (sr *streamRuntime) noteDropped(dev string, n int) {
 	if n <= 0 {
 		return
 	}
-	drops := sr.dropped.Add(uint64(n))
+	drops := sr.clientDropped.Add(uint64(n))
 	if dropLogDue(drops, uint64(n)) {
-		log.Printf("%s (%s): dropping frames: a client is not keeping up (total drops: %d)", dev, sr.stream.Path, drops)
+		log.Printf("%s (%s): dropping frames because a client's queue is full: the client or its network is too slow, or this host is too busy (total drops: %d)", dev, sr.stream.Path, drops)
 	}
 }
 
@@ -253,14 +259,21 @@ func (rt *deviceRuntime) encodedAll(paths []string) bool {
 	return true
 }
 
-// droppedTotal sums every stream's dropped-audio counter, the device-level figure
-// the host monitor watches for a rising-drops condition.
+// droppedTotal sums every stream's lost audio, the device-level figure the API
+// reports.
 func (rt *deviceRuntime) droppedTotal() uint64 {
-	var n uint64
+	stage, client := rt.drops()
+	return stage + client
+}
+
+// drops sums the streams' two drop counters, which the host monitor watches
+// separately because their causes differ.
+func (rt *deviceRuntime) drops() (stage, client uint64) {
 	for _, sr := range rt.streams {
-		n += sr.dropped.Load()
+		stage += sr.stageDropped.Load()
+		client += sr.clientDropped.Load()
 	}
-	return n
+	return stage, client
 }
 
 // overruns is the capture's cumulative count of recovered overruns, the
@@ -1189,14 +1202,14 @@ func instanceLabel(name, suffix string) string {
 	return announce.CutName(head+suffix, announce.NameBudget)
 }
 
-// fanoutStreams describes each stream's fan-out consumer: its drop counter,
-// shared with the stream's downstream frame drops, and its feed's play session,
-// so the fan-out sends an idle stream nothing instead of copied audio and tags
-// each period it sends with the session it was sent for.
+// fanoutStreams describes each stream's fan-out consumer: the stream's stage
+// drop counter and its feed's play session, so the fan-out sends an idle stream
+// nothing instead of copied audio and tags each period it sends with the
+// session it was sent for.
 func fanoutStreams(streams []*streamRuntime) []audio.FanoutStream {
 	out := make([]audio.FanoutStream, len(streams))
 	for i, sr := range streams {
-		out[i] = audio.FanoutStream{Dropped: &sr.dropped, Gate: sr.frames.Session}
+		out[i] = audio.FanoutStream{Dropped: &sr.stageDropped, Gate: sr.frames.Session}
 	}
 	return out
 }

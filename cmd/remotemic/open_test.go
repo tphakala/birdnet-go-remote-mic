@@ -303,7 +303,7 @@ func checkQueueDepths(t *testing.T, rt *deviceRuntime, extra uint64, wantSub int
 	if err := rt.fanout.Run(); err != nil {
 		t.Fatalf("fan-out Run: %v", err)
 	}
-	if got := rt.streams[0].dropped.Load(); got != extra {
+	if got := rt.streams[0].stageDropped.Load(); got != extra {
 		t.Errorf("fan-out dropped %d periods, want %d", got, extra)
 	}
 	for i := range wantSub {
@@ -404,7 +404,7 @@ func TestClientQueueTakesAFullBacklog(t *testing.T) {
 			if err := rt.fanout.Run(); err != nil {
 				t.Fatalf("fan-out Run: %v", err)
 			}
-			if got := sr.dropped.Load(); got != 0 {
+			if got := sr.stageDropped.Load(); got != 0 {
 				t.Fatalf("fan-out dropped %d of %d periods, want 0", got, tc.periods)
 			}
 			frames, drops := 0, 0

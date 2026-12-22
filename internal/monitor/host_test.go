@@ -475,9 +475,9 @@ func TestHostDisabledResolvesAllAndReadsNothing(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		srcCalls++
-		return []DeviceCounters{{Name: nameGarden, Dropped: drops}}
+		return []DeviceCounters{{Name: nameGarden, ClientDropped: drops}}
 	}
-	dropsKey := streamDropsKey(nameGarden)
+	dropsKey := clientDropsKey(nameGarden)
 	rec := newRecPub()
 	c := newClk()
 	h := newHostT(r, src, rec, hostSettings(), c)
@@ -567,12 +567,23 @@ type counterFeed struct {
 
 func (d *counterFeed) source() []DeviceCounters { return append([]DeviceCounters(nil), d.devs...) }
 
+// dropKinds are a device's two drops conditions, for the tests that hold for
+// both: the condition's key and the counter that drives it.
+var dropKinds = []struct {
+	name    string
+	key     string
+	counter func(*DeviceCounters) *uint64
+}{
+	{"stage", stageDropsKey(nameGarden), func(d *DeviceCounters) *uint64 { return &d.StageDropped }},
+	{"client", clientDropsKey(nameGarden), func(d *DeviceCounters) *uint64 { return &d.ClientDropped }},
+}
+
 func TestHostDropsOnsetAndClear(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 1000}}}
+	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, ClientDropped: 1000}}}
 	rec := newRecPub()
 	c := newClk()
 	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
+	key := clientDropsKey(nameGarden)
 
 	h.poll() // baseline only: the cumulative 1000 is not a rate
 	if rec.isActive(key) {
@@ -581,7 +592,7 @@ func TestHostDropsOnsetAndClear(t *testing.T) {
 	// 5 frames/s: over the 0.3/s threshold.
 	for i := range 4 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 50
+		feed.devs[0].ClientDropped += 50
 		h.poll()
 		if i < 3 && rec.isActive(key) {
 			t.Fatalf("drops onset after %d polls, before 30 s", i+1)
@@ -597,7 +608,7 @@ func TestHostDropsOnsetAndClear(t *testing.T) {
 	// While active, a trickle under the onset rate still holds the condition.
 	for range 10 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped++
+		feed.devs[0].ClientDropped++
 		h.poll()
 	}
 	if !rec.isActive(key) {
@@ -612,11 +623,51 @@ func TestHostDropsOnsetAndClear(t *testing.T) {
 	// Under the rate while inactive never onsets.
 	for range 20 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 3 // 0.3/s
+		feed.devs[0].ClientDropped += 3 // 0.3/s
 		h.poll()
 	}
 	if rec.onsetCount(key) != 1 {
 		t.Errorf("drops onsets = %d, want 1", rec.onsetCount(key))
+	}
+}
+
+// TestHostDropsNameTheirCause pins that each counter raises its own condition
+// and text, and that an alert does not outlive its cause when the drops move
+// from the stage to a client's queue.
+func TestHostDropsNameTheirCause(t *testing.T) {
+	t.Parallel()
+	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden}}}
+	rec := newRecPub()
+	c := newClk()
+	h := newHostT(nil, feed.source, rec, hostSettings(), c)
+	stage, client := stageDropsKey(nameGarden), clientDropsKey(nameGarden)
+
+	h.poll() // baseline
+	for range 4 {
+		c.advance(10 * time.Second)
+		feed.devs[0].StageDropped += 50
+		h.poll()
+	}
+	if !rec.isActive(stage) || rec.onsetCount(client) != 0 {
+		t.Fatalf("drops before the stage: stage active = %v, client onsets = %d, want true and 0", rec.isActive(stage), rec.onsetCount(client))
+	}
+	if msg := rec.onsetMessage(stage); strings.Contains(msg, "client") || !strings.Contains(msg, "host is too busy") {
+		t.Errorf("stage onset message = %q, want it to blame the host and no client", msg)
+	}
+
+	for range 8 {
+		c.advance(10 * time.Second)
+		feed.devs[0].ClientDropped += 50
+		h.poll()
+	}
+	if rec.isActive(stage) || rec.clearCount(stage) != 1 || !rec.isActive(client) {
+		t.Fatalf("drops at a client: stage active = %v (clears = %d), client active = %v, want false (1) and true", rec.isActive(stage), rec.clearCount(stage), rec.isActive(client))
+	}
+	msg := rec.onsetMessage(client)
+	for _, want := range []string{"client", "network", "host"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("client onset message = %q, want it to name the %s", msg, want)
+		}
 	}
 }
 
@@ -636,16 +687,16 @@ func TestHostDropsRateBoundary(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
+			feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, ClientDropped: 0}}}
 			rec := newRecPub()
 			c := newClk()
 			h := newHostT(nil, feed.source, rec, hostSettings(), c)
-			key := streamDropsKey(nameGarden)
+			key := clientDropsKey(nameGarden)
 
 			h.poll() // baseline
 			for range 10 {
 				c.advance(10 * time.Second)
-				feed.devs[0].Dropped += tc.perPoll
+				feed.devs[0].ClientDropped += tc.perPoll
 				h.poll()
 			}
 			if got := rec.isActive(key); got != tc.want {
@@ -656,57 +707,62 @@ func TestHostDropsRateBoundary(t *testing.T) {
 }
 
 func TestHostDropsCounterResetAndDeviceRemoval(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
-	rec := newRecPub()
-	c := newClk()
-	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
-	h.poll()
-	for range 4 {
-		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 100
-		h.poll()
-	}
-	if !rec.isActive(key) {
-		t.Fatal("drops not active")
-	}
+	t.Parallel()
+	for _, kind := range dropKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden}}}
+			rec := newRecPub()
+			c := newClk()
+			h := newHostT(nil, feed.source, rec, hostSettings(), c)
+			key := kind.key
+			h.poll()
+			for range 4 {
+				c.advance(10 * time.Second)
+				*kind.counter(&feed.devs[0]) += 100
+				h.poll()
+			}
+			if !rec.isActive(key) {
+				t.Fatal("drops not active")
+			}
 
-	// Restart: the counter drops to a small value. No negative rate, no new
-	// onset, and the condition clears through the normal no-drop dwell.
-	feed.devs[0].Dropped = 3
-	c.advance(10 * time.Second)
-	h.poll()
-	if rec.onsetCount(key) != 1 || !rec.isActive(key) {
-		t.Fatal("counter reset changed the condition immediately")
-	}
-	pollEvery(h, c, 10*time.Second, 1)
-	pollEvery(h, c, 10*time.Second, 6)
-	if rec.isActive(key) {
-		t.Fatal("drops did not clear after the restarted device stopped dropping")
-	}
+			// Restart: the counter drops to a small value. No negative rate, no new
+			// onset, and the condition clears through the normal no-drop dwell.
+			*kind.counter(&feed.devs[0]) = 3
+			c.advance(10 * time.Second)
+			h.poll()
+			if rec.onsetCount(key) != 1 || !rec.isActive(key) {
+				t.Fatal("counter reset changed the condition immediately")
+			}
+			pollEvery(h, c, 10*time.Second, 6) // the restart poll began the clear run
+			if rec.isActive(key) {
+				t.Fatal("drops did not clear after the restarted device stopped dropping")
+			}
 
-	// Re-raise, then remove the device: resolved after the presence grace.
-	for range 4 {
-		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 100
-		h.poll()
-	}
-	if !rec.isActive(key) {
-		t.Fatal("drops not re-raised")
-	}
-	feed.devs = nil
-	c.advance(10 * time.Second)
-	h.poll()
-	if rec.resolveCount(key) != 0 {
-		t.Fatal("resolved within the presence grace")
-	}
-	c.advance(10 * time.Second)
-	h.poll()
-	if rec.resolveCount(key) != 1 {
-		t.Fatal("removed device not resolved after the grace")
-	}
-	if len(h.devs) != 0 {
-		t.Errorf("removed device state retained: %d entries", len(h.devs))
+			// Re-raise, then remove the device: resolved after the presence grace.
+			for range 4 {
+				c.advance(10 * time.Second)
+				*kind.counter(&feed.devs[0]) += 100
+				h.poll()
+			}
+			if !rec.isActive(key) {
+				t.Fatal("drops not re-raised")
+			}
+			feed.devs = nil
+			c.advance(10 * time.Second)
+			h.poll()
+			if rec.resolveCount(key) != 0 {
+				t.Fatal("resolved within the presence grace")
+			}
+			c.advance(10 * time.Second)
+			h.poll()
+			if rec.resolveCount(key) != 1 {
+				t.Fatal("removed device not resolved after the grace")
+			}
+			if len(h.devs) != 0 {
+				t.Errorf("removed device state retained: %d entries", len(h.devs))
+			}
+		})
 	}
 }
 
@@ -748,16 +804,16 @@ func TestHostPendingOnsetRunAbandonedByReadingGap(t *testing.T) {
 // restarts with a fresh (smaller) counter on the very poll the clear dwell
 // completes, the clear must still fire at 60 s, not be skipped and pushed to 70 s.
 func TestHostDropsClearRunSurvivesCounterRestartAtCompletion(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 1000}}}
+	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, ClientDropped: 1000}}}
 	rec := newRecPub()
 	c := newClk()
 	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
+	key := clientDropsKey(nameGarden)
 
 	h.poll() // baseline at t=0
 	for range 4 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 50 // 5 frames/s, onsets by 30 s
+		feed.devs[0].ClientDropped += 50 // 5 frames/s, onsets by 30 s
 		h.poll()
 	}
 	if !rec.isActive(key) {
@@ -774,7 +830,7 @@ func TestHostDropsClearRunSurvivesCounterRestartAtCompletion(t *testing.T) {
 	}
 	// At t=110 s the device restarts with a fresh, smaller counter exactly as the
 	// clear dwell completes. The clear must still fire on this poll.
-	feed.devs[0].Dropped = 5
+	feed.devs[0].ClientDropped = 5
 	c.advance(10 * time.Second)
 	h.poll()
 	if rec.clearCount(key) != 1 || rec.isActive(key) {
@@ -787,35 +843,41 @@ func TestHostDropsClearRunSurvivesCounterRestartAtCompletion(t *testing.T) {
 // have that run abandoned, so it cannot onset off the stale start time when it
 // returns.
 func TestHostDropsPendingRunAbandonedByAbsentBlip(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
-	rec := newRecPub()
-	c := newClk()
-	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
+	t.Parallel()
+	for _, kind := range dropKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden}}}
+			rec := newRecPub()
+			c := newClk()
+			h := newHostT(nil, feed.source, rec, hostSettings(), c)
+			key := kind.key
 
-	h.poll() // baseline t=0
-	// A pending onset run: 5 frames/s, but only 20 s in (short of the 30 s dwell).
-	for range 2 {
-		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 50
-		h.poll()
-	}
-	if rec.isActive(key) {
-		t.Fatal("drops onset before the 30 s dwell")
-	}
-	// The device blips absent for a single poll (within the presence grace).
-	saved := feed.devs
-	feed.devs = nil
-	c.advance(10 * time.Second)
-	h.poll()
-	// It returns, still dropping. The onset must NOT fire off the stale pending run:
-	// the absent poll abandoned it, so a fresh 30 s is required.
-	feed.devs = saved
-	feed.devs[0].Dropped += 50
-	c.advance(10 * time.Second)
-	h.poll()
-	if rec.isActive(key) {
-		t.Fatal("drops onset from a stale pending run across an absent blip")
+			h.poll() // baseline t=0
+			// A pending onset run: 5 frames/s, but only 20 s in (short of the 30 s dwell).
+			for range 2 {
+				c.advance(10 * time.Second)
+				*kind.counter(&feed.devs[0]) += 50
+				h.poll()
+			}
+			if rec.isActive(key) {
+				t.Fatal("drops onset before the 30 s dwell")
+			}
+			// The device blips absent for a single poll (within the presence grace).
+			saved := feed.devs
+			feed.devs = nil
+			c.advance(10 * time.Second)
+			h.poll()
+			// It returns, still dropping. The onset must NOT fire off the stale pending run:
+			// the absent poll abandoned it, so a fresh 30 s is required.
+			feed.devs = saved
+			*kind.counter(&feed.devs[0]) += 50
+			c.advance(10 * time.Second)
+			h.poll()
+			if rec.isActive(key) {
+				t.Fatal("drops onset from a stale pending run across an absent blip")
+			}
+		})
 	}
 }
 
@@ -823,36 +885,42 @@ func TestHostDropsPendingRunAbandonedByAbsentBlip(t *testing.T) {
 // present poll: an active condition survives an absent/present/absent sequence
 // without being resolved, because the present poll resets the missed counter.
 func TestHostDropsAbsentPresentAbsentKeepsCondition(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
-	rec := newRecPub()
-	c := newClk()
-	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
+	t.Parallel()
+	for _, kind := range dropKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden}}}
+			rec := newRecPub()
+			c := newClk()
+			h := newHostT(nil, feed.source, rec, hostSettings(), c)
+			key := kind.key
 
-	h.poll() // baseline
-	for range 4 {
-		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 100
-		h.poll()
-	}
-	if !rec.isActive(key) {
-		t.Fatal("drops not active")
-	}
-	saved := feed.devs
-	feed.devs = nil // absent: missed -> 1
-	c.advance(10 * time.Second)
-	h.poll()
-	feed.devs = saved // present: missed reset to 0
-	c.advance(10 * time.Second)
-	h.poll()
-	feed.devs = nil // absent again: missed -> 1, still under the grace
-	c.advance(10 * time.Second)
-	h.poll()
-	if rec.resolveCount(key) != 0 {
-		t.Fatalf("device resolved despite a present poll between absences (resolves=%d)", rec.resolveCount(key))
-	}
-	if !rec.isActive(key) {
-		t.Fatal("condition lost across an absent/present/absent sequence")
+			h.poll() // baseline
+			for range 4 {
+				c.advance(10 * time.Second)
+				*kind.counter(&feed.devs[0]) += 100
+				h.poll()
+			}
+			if !rec.isActive(key) {
+				t.Fatal("drops not active")
+			}
+			saved := feed.devs
+			feed.devs = nil // absent: missed -> 1
+			c.advance(10 * time.Second)
+			h.poll()
+			feed.devs = saved // present: missed reset to 0
+			c.advance(10 * time.Second)
+			h.poll()
+			feed.devs = nil // absent again: missed -> 1, still under the grace
+			c.advance(10 * time.Second)
+			h.poll()
+			if rec.resolveCount(key) != 0 {
+				t.Fatalf("device resolved despite a present poll between absences (resolves=%d)", rec.resolveCount(key))
+			}
+			if !rec.isActive(key) {
+				t.Fatal("condition lost across an absent/present/absent sequence")
+			}
+		})
 	}
 }
 
@@ -860,16 +928,16 @@ func TestHostDropsAbsentPresentAbsentKeepsCondition(t *testing.T) {
 // Serving while its drops condition is part way through the clear run: it must end
 // with the grace resolve, not a clear claiming its client caught up.
 func TestHostDropsStopServingMidClearRunResolves(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Dropped: 0}}}
+	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, ClientDropped: 0}}}
 	rec := newRecPub()
 	c := newClk()
 	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
+	key := clientDropsKey(nameGarden)
 
 	h.poll() // baseline
 	for range 4 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 100
+		feed.devs[0].ClientDropped += 100
 		h.poll()
 	}
 	if !rec.isActive(key) {
@@ -898,16 +966,16 @@ func TestHostDropsStopServingMidClearRunResolves(t *testing.T) {
 // see). Crucially the tracker must adopt the new Gen, so a genuinely dropping
 // fresh runtime can still onset instead of rebaselining on every poll forever.
 func TestHostDropsRebaselineOnGenerationChange(t *testing.T) {
-	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Gen: 1, Dropped: 0}}}
+	feed := &counterFeed{devs: []DeviceCounters{{Name: nameGarden, Gen: 1, ClientDropped: 0}}}
 	rec := newRecPub()
 	c := newClk()
 	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
+	key := clientDropsKey(nameGarden)
 
 	h.poll() // baseline: gen 1, prev 0
 	for range 4 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 50 // 5 frames/s under gen 1, onsets by 30 s
+		feed.devs[0].ClientDropped += 50 // 5 frames/s under gen 1, onsets by 30 s
 		h.poll()
 	}
 	if !rec.isActive(key) {
@@ -920,7 +988,7 @@ func TestHostDropsRebaselineOnGenerationChange(t *testing.T) {
 	// and observe no drops (starting the clear run), not count the 4800-frame
 	// cross-runtime delta as a fresh onset.
 	feed.devs[0].Gen = 2
-	feed.devs[0].Dropped = 5000
+	feed.devs[0].ClientDropped = 5000
 	c.advance(10 * time.Second)
 	h.poll()
 	if rec.onsetCount(key) != 1 {
@@ -945,7 +1013,7 @@ func TestHostDropsRebaselineOnGenerationChange(t *testing.T) {
 	// would rebaseline and the condition could never fire.
 	for range 4 {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 50 // 5 frames/s under gen 2
+		feed.devs[0].ClientDropped += 50 // 5 frames/s under gen 2
 		h.poll()
 	}
 	if !rec.isActive(key) || rec.onsetCount(key) != 2 {
@@ -1325,11 +1393,11 @@ func TestHostDropsRebaselineOnOverrunCounterReset(t *testing.T) {
 	rec := newRecPub()
 	c := newClk()
 	h := newHostT(nil, feed.source, rec, hostSettings(), c)
-	key := streamDropsKey(nameGarden)
+	key := clientDropsKey(nameGarden)
 	h.poll() // t=0: baseline
 	step := func(overruns uint64) {
 		c.advance(10 * time.Second)
-		feed.devs[0].Dropped += 100 // 10 frames/s, over the onset rate
+		feed.devs[0].ClientDropped += 100 // 10 frames/s, over the onset rate
 		feed.devs[0].Overruns = overruns
 		h.poll()
 	}
