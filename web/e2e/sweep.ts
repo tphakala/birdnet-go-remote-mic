@@ -17,8 +17,9 @@
 //     the card shows the new text (also once);
 //   - the native <dialog> modals: the confirm dialog open (audited like a view,
 //     in every combination), and, once, that Cancel takes focus, Escape and an
-//     outside click close a confirm and return focus, and the access-token
-//     prompt and the restart modal stay open under Escape;
+//     outside click close a confirm and return focus, the access-token
+//     prompt and the restart modal stay open under Escape, and the update modal
+//     closes an open confirm, goes when the update fails and shows again;
 //   - the settings panel of the first device card and of the file: device's
 //     card open (audited like a view, in every combination), and that nothing
 //     in it passes its card's right edge;
@@ -56,6 +57,7 @@ import { pathToFileURL } from "node:url";
 
 import { startMockServer, type MockServer } from "./mock-server.ts";
 import type { Browser, BrowserContext, Page, Playwright } from "./playwright.d.ts";
+import type { UpdatePhase } from "../src/lib/types.ts";
 
 const PLAYWRIGHT_VERSION = "1.59.0";
 // theme-init.ts reads this key before the first paint; web/src/lib/theme.ts
@@ -784,7 +786,9 @@ const RETRY_CASES: RetryCase[] = [
   },
 ];
 
-// RECOVERY_MS covers one 3 s poll plus a render.
+// RECOVERY_MS bounds every wait for a state to come or go. It covers one 3 s
+// poll plus a render on a loaded machine; a wait ends as soon as its state
+// holds, so only a failure takes this long.
 const RECOVERY_MS = 8000;
 
 // checkRetryFocus fails each RetryCase's paths, loads the view, puts focus on
@@ -837,7 +841,7 @@ async function checkRetryFocus(page: Page, server: MockServer, views: readonly V
       if (at.alerts !== 0) fail("alert role left", `${at.alerts} element(s) still match ${c.alert} after recovery`);
       if (c.announcement) {
         try {
-          await page.waitForFunction((a: { region: string; text: string }) => document.querySelector(a.region)?.textContent === a.text, c.announcement, { timeout: 3000 });
+          await page.waitForFunction((a: { region: string; text: string }) => document.querySelector(a.region)?.textContent === a.text, c.announcement, { timeout: RECOVERY_MS });
         } catch {
           fail("not announced", `${c.announcement.region} never said "${c.announcement.text}"`);
         }
@@ -854,9 +858,10 @@ const CONFIRM = "dialog.modal-dialog:not([id])";
 // checkModals drives the native <dialog> modals through the paths a fake cannot
 // show: the browser's own top layer, Escape, outside clicks and focus return.
 // The confirm opens from the System view's Restart button; the access-token
-// prompt opens when the mock answers 401; the restart modal follows a confirmed
-// restart. It ends by reloading the page, before the restart modal's own reload
-// (about 6 s after it opens) can interfere.
+// prompt opens when the mock answers 401; the update modal opens when the mock
+// reports the install of an update started here; the restart modal follows a
+// confirmed restart. It ends by reloading the page, before the restart modal's
+// own reload (about 6 s after it opens) can interfere.
 async function checkModals(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
   const where = "modal dialogs";
   const fail = (key: string, detail: string): void => {
@@ -865,9 +870,17 @@ async function checkModals(page: Page, server: MockServer, findings: Finding[]):
   const RESTART = "#btn-sys-restart";
   // What holds focus, as a selector-like name.
   const active = (): Promise<string> => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || "none");
+  // openConfirm presses button from the keyboard and waits for its confirm.
+  const openConfirm = async (button: string): Promise<void> => {
+    await page.focus(button);
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(`${CONFIRM}:modal`, { state: "visible", timeout: RECOVERY_MS });
+  };
   // gone waits for the confirm dialog to leave the page; it removes itself
   // after its close event.
-  const gone = (): Promise<unknown> => page.waitForFunction((sel: string) => document.querySelector(sel) === null, CONFIRM, { timeout: 3000 });
+  const gone = (): Promise<unknown> => page.waitForFunction((sel: string) => document.querySelector(sel) === null, CONFIRM, { timeout: RECOVERY_MS });
+  // closed waits for one of the static dialogs to close.
+  const closed = (id: string): Promise<unknown> => page.waitForFunction((d: string) => document.getElementById(d)?.hasAttribute("open") === false, id, { timeout: RECOVERY_MS });
   const matches = (sel: string): Promise<boolean> => page.evaluate((s: string) => document.querySelector(s) !== null, sel);
 
   try {
@@ -877,9 +890,7 @@ async function checkModals(page: Page, server: MockServer, findings: Finding[]):
     await page.waitForSelector(RESTART, { state: "visible", timeout: RECOVERY_MS });
 
     // 1. The confirm: Cancel has focus, Escape closes it and returns focus.
-    await page.focus(RESTART);
-    await page.keyboard.press("Enter");
-    await page.waitForSelector(`${CONFIRM}:modal`, { state: "visible", timeout: 3000 });
+    await openConfirm(RESTART);
     const cancelFocused = await page.evaluate((sel: string) => document.activeElement?.matches(`${sel} button[value=cancel]`) === true, CONFIRM);
     if (!cancelFocused) fail("confirm focus", `focus is on ${await active()} in the open confirm, want its Cancel button`);
     await page.keyboard.press("Escape");
@@ -888,18 +899,14 @@ async function checkModals(page: Page, server: MockServer, findings: Finding[]):
     if (await matches("#restart-modal[open]")) fail("restart modal opened", "Escape on the confirm opened the restart modal");
 
     // 2. A click outside the dialog closes it too.
-    await page.focus(RESTART);
-    await page.keyboard.press("Enter");
-    await page.waitForSelector(`${CONFIRM}:modal`, { state: "visible", timeout: 3000 });
+    await openConfirm(RESTART);
     await page.mouse.click(2, 2);
     await gone();
     if ((await active()) !== RESTART.slice(1)) fail("confirm outside click focus", `focus is on ${await active()} after a click outside, want ${RESTART}`);
 
     // 3. The access-token prompt cancels an open confirm, cannot be dismissed,
     // and a token closes it.
-    await page.focus(RESTART);
-    await page.keyboard.press("Enter");
-    await page.waitForSelector(`${CONFIRM}:modal`, { state: "visible", timeout: 3000 });
+    await openConfirm(RESTART);
     server.requireAuth(true);
     try {
       await page.waitForSelector("#login-modal:modal", { state: "visible", timeout: RECOVERY_MS });
@@ -917,7 +924,7 @@ async function checkModals(page: Page, server: MockServer, findings: Finding[]):
       server.requireAuth(false);
       await page.keyboard.type("sweep-token");
       await page.keyboard.press("Enter");
-      await page.waitForFunction((id: string) => document.getElementById(id)?.hasAttribute("open") === false, "login-modal", { timeout: RECOVERY_MS });
+      await closed("login-modal");
       if ((await active()) !== "main-content") fail("login close focus", `focus is on ${await active()} after the prompt closed, want #main-content`);
     } catch {
       fail("login prompt", "the access-token prompt did not open, hold or close as expected");
@@ -925,20 +932,50 @@ async function checkModals(page: Page, server: MockServer, findings: Finding[]):
       server.requireAuth(false);
     }
 
-    // 4. The restart modal cannot be dismissed and holds focus. A step 3 that
-    // failed can leave a modal open and the Restart button inert, so start from
-    // a fresh page then.
-    if (await matches("dialog:modal")) {
-      await page.reload();
-      await page.waitForSelector(RESTART, { state: "attached", timeout: RECOVERY_MS });
+    // 4. The update modal closes an open confirm, goes when the update ends
+    // without a restart, and shows again for a second update. The confirm under
+    // it is not the Restart one, which holds the modal for itself. A step 3 that
+    // failed can leave a modal open and the page inert, so start from a fresh
+    // page then.
+    if (await matches("dialog:modal")) await page.reload();
+    const startUpdate = async (phase: UpdatePhase): Promise<void> => {
+      await openConfirm("#btn-update-apply");
+      // Set before the request goes out: a poll that still read "idle" after it
+      // would end the update.
+      server.setUpdatePhase(phase);
+      await page.click(`${CONFIRM} button[value=confirm]`);
+      await gone();
+    };
+    let missed = "open over a confirm";
+    try {
+      // The certificate card is inert until its first read.
+      await page.waitForSelector(VIEW_READY.system, { state: "attached", timeout: RECOVERY_MS });
+      await startUpdate("downloading");
+      await openConfirm("#btn-cert-regenerate");
+      server.setUpdatePhase("installing");
+      await page.waitForSelector("#restart-modal:modal", { state: "visible", timeout: RECOVERY_MS });
+      missed = "close the confirm it opened over";
+      await gone();
+      missed = "close when the update failed";
+      server.setUpdatePhase("failed");
+      await closed("restart-modal");
+      missed = "open again for a second update";
+      await startUpdate("installing");
+      await page.waitForSelector("#restart-modal:modal", { state: "visible", timeout: RECOVERY_MS });
+    } catch (err) {
+      fail(`update modal did not ${missed}`, `the update modal did not ${missed}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      server.setUpdatePhase("idle");
     }
+
+    // 5. The restart modal cannot be dismissed and holds focus. Step 4 leaves
+    // the update modal open, so start from a fresh page.
+    await page.reload();
     await page.waitForSelector(RESTART, { state: "visible", timeout: RECOVERY_MS });
-    await page.focus(RESTART);
-    await page.keyboard.press("Enter");
-    await page.waitForSelector(`${CONFIRM}:modal`, { state: "visible", timeout: 3000 });
+    await openConfirm(RESTART);
     await page.click(`${CONFIRM} .btn-danger`);
     try {
-      await page.waitForSelector("#restart-modal:modal", { state: "visible", timeout: 3000 });
+      await page.waitForSelector("#restart-modal:modal", { state: "visible", timeout: RECOVERY_MS });
       const inside = await page.evaluate(() => document.getElementById("restart-modal")?.contains(document.activeElement) === true);
       if (!inside) fail("restart focus", `focus is on ${await active()} in the open restart modal, want it inside the modal`);
       await page.keyboard.press("Escape");
@@ -1212,7 +1249,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
 
     const ready = async (view: ViewName): Promise<boolean> => {
       try {
-        await page.waitForSelector(VIEW_READY[view], { state: "attached", timeout: 8000 });
+        await page.waitForSelector(VIEW_READY[view], { state: "attached", timeout: RECOVERY_MS });
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         // Let one more poll and a few level frames land.
         await page.waitForTimeout(400);
@@ -1288,7 +1325,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
         // between font sizes.
         try {
           await page.click("#btn-sys-restart");
-          await page.waitForSelector(`${CONFIRM}[open]`, { state: "visible", timeout: 3000 });
+          await page.waitForSelector(`${CONFIRM}[open]`, { state: "visible", timeout: RECOVERY_MS });
           await page.waitForTimeout(200);
           await check("confirm dialog open", `${CONFIRM}[open]`);
         } catch {
@@ -1296,7 +1333,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
         }
         await page.keyboard.press("Escape");
         const closed = await page
-          .waitForFunction((sel: string) => document.querySelector(sel) === null, CONFIRM, { timeout: 3000 })
+          .waitForFunction((sel: string) => document.querySelector(sel) === null, CONFIRM, { timeout: RECOVERY_MS })
           .then(() => true)
           .catch(() => false);
         if (!closed) {
@@ -1357,7 +1394,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
 
       await page.click("#theme-menu-btn");
       try {
-        await page.waitForSelector("[role='menu']:not([hidden])", { timeout: 3000 });
+        await page.waitForSelector("[role='menu']:not([hidden])", { timeout: RECOVERY_MS });
         await check("theme menu open", "[role='menu']:not([hidden])");
       } catch {
         findings.push({ kind: "render", where: "theme menu open", key: "theme menu did not open", detail: "[role=menu] stayed hidden" });
@@ -1366,7 +1403,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
 
       await page.click("#header-bell-btn");
       try {
-        await page.waitForSelector("#notif-panel:not([hidden])", { timeout: 3000 });
+        await page.waitForSelector("#notif-panel:not([hidden])", { timeout: RECOVERY_MS });
         await page.waitForTimeout(200);
         await check("notification panel open", "#notif-panel");
       } catch {
@@ -1377,7 +1414,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
       // Last, because an error toast lingers for seconds over whatever follows.
       await fetch(`${serverUrl}/__mock/notify`, { method: "POST" });
       try {
-        await page.waitForSelector(".toast-container .toast", { timeout: 3000 });
+        await page.waitForSelector(".toast-container .toast", { timeout: RECOVERY_MS });
         await page.waitForTimeout(200);
         await check("error toast", ".toast-stack");
       } catch {
