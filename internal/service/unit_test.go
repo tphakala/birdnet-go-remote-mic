@@ -46,6 +46,7 @@ func TestRenderDefaults(t *testing.T) {
 		"ExecStart=/usr/local/bin/remote-mic serve --cert-dir=/var/lib/remote-mic",
 		"Restart=always",
 		"RestartSec=5",
+		"CPUWeight=1000",
 		"WorkingDirectory=/var/lib/remote-mic",
 		"NoNewPrivileges=true",
 		"ProtectSystem=strict",

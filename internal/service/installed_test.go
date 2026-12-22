@@ -57,10 +57,10 @@ func unitTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// mustRender renders the appliance unit for s with releasedUnitTmpls[i].
-func mustRender(t *testing.T, i int, s ServiceSpec) string {
+// mustRender renders the appliance unit for s from a template text.
+func mustRender(t *testing.T, text string, s ServiceSpec) string {
 	t.Helper()
-	b, err := render(releasedUnitTmpls[i], s)
+	b, err := render(parseReleased([]string{text})[0], s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestReadLines(t *testing.T) {
 func TestInstalledBinPaths(t *testing.T) {
 	unit := applianceUnitPath()
 	upd := filepath.Join(unitDir, UpdateServiceUnit)
-	r := mustRender(t, 0, ServiceSpec{})
+	r := mustRender(t, unitTemplate, ServiceSpec{})
 	_, updater, err := RenderUpdater(ServiceSpec{})
 	if err != nil {
 		t.Fatal(err)
@@ -255,15 +255,16 @@ func TestInstalledSpec(t *testing.T) {
 		wantErr string
 	}{
 		{name: "no unit"},
-		{name: "default install", files: map[string]string{unit: mustRender(t, 0, ServiceSpec{})}, want: ServiceSpec{}.withDefaults()},
-		{name: "custom install", files: map[string]string{unit: mustRender(t, 0, custom)}, want: custom},
-		{name: "v0.1.0 template", files: map[string]string{unit: mustRender(t, 1, custom)}, want: custom},
+		{name: "default install", files: map[string]string{unit: mustRender(t, unitTemplate, ServiceSpec{})}, want: ServiceSpec{}.withDefaults()},
+		{name: "custom install", files: map[string]string{unit: mustRender(t, unitTemplate, custom)}, want: custom},
+		{name: "v0.3.0 template", files: map[string]string{unit: mustRender(t, unitTemplateV030, custom)}, want: custom},
+		{name: "v0.1.0 template", files: map[string]string{unit: mustRender(t, unitTemplateV010, custom)}, want: custom},
 		{name: "drop-ins do not count", files: map[string]string{
-			unit: mustRender(t, 0, custom),
+			unit: mustRender(t, unitTemplate, custom),
 			"/etc/systemd/system/remote-mic.service.d/x.conf": "[Service]\nEnvironment=REMOTEMIC_CONFIG=/b.yaml\n",
 		}, want: custom},
-		{name: "edited by hand", files: map[string]string{unit: mustRender(t, 0, custom) + "Nice=5\n"}, wantErr: errEdited},
-		{name: "path edited in place", files: map[string]string{unit: strings.Replace(mustRender(t, 0, custom), "REMOTEMIC_CONFIG=/srv/rm/config.yaml", "REMOTEMIC_CONFIG=/srv/other/c.yaml", 1)}, wantErr: errEdited},
+		{name: "edited by hand", files: map[string]string{unit: mustRender(t, unitTemplate, custom) + "Nice=5\n"}, wantErr: errEdited},
+		{name: "path edited in place", files: map[string]string{unit: strings.Replace(mustRender(t, unitTemplate, custom), "REMOTEMIC_CONFIG=/srv/rm/config.yaml", "REMOTEMIC_CONFIG=/srv/other/c.yaml", 1)}, wantErr: errEdited},
 		{name: "masked", files: map[string]string{unit: devNullLink}, wantErr: errMasked},
 		{name: "zero-byte unit", files: map[string]string{unit: ""}, wantErr: errMasked},
 	} {
@@ -293,7 +294,7 @@ func TestInstalledConfig(t *testing.T) {
 		typeD   = "/etc/systemd/system/service.d/"
 	)
 	unit := applianceUnitPath()
-	r := mustRender(t, 0, ServiceSpec{ConfigPath: srvCfg, User: userMic})
+	r := mustRender(t, unitTemplate, ServiceSpec{ConfigPath: srvCfg, User: userMic})
 	drop := func(lines ...string) string { return "[Service]\n" + strings.Join(lines, "\n") + "\n" }
 	set := func(p string) string { return "Environment=REMOTEMIC_CONFIG=" + p }
 
@@ -303,7 +304,7 @@ func TestInstalledConfig(t *testing.T) {
 		wantPath, wantUser string
 	}{
 		{"rendered unit", map[string]string{unit: r}, srvCfg, userMic},
-		{"v0.1.0 unit", map[string]string{unit: mustRender(t, 1, ServiceSpec{ConfigPath: srvCfg, User: userMic})}, srvCfg, userMic},
+		{"v0.1.0 unit", map[string]string{unit: mustRender(t, unitTemplateV010, ServiceSpec{ConfigPath: srvCfg, User: userMic})}, srvCfg, userMic},
 		{"plain override", map[string]string{unit: r, etcD + "x.conf": drop(set("/etc/rm2/c.yaml"))}, "/etc/rm2/c.yaml", userMic},
 		{"several assignments and a tab", map[string]string{unit: r, etcD + "x.conf": drop("Environment=A=1\tREMOTEMIC_CONFIG=/b.yaml B=2")}, bYAML, userMic},
 		{"look-alike names are not the variable", map[string]string{unit: r, etcD + "x.conf": drop("Environment=REMOTEMIC_CONFIG_X=/x FOO=REMOTEMIC_CONFIG=/y")}, srvCfg, userMic},
@@ -459,7 +460,7 @@ func TestInstalledConfigUnreadable(t *testing.T) {
 		t.Skip("root reads a 0000 file")
 	}
 	unit := applianceUnitPath()
-	r := mustRender(t, 0, ServiceSpec{})
+	r := mustRender(t, unitTemplate, ServiceSpec{})
 	root := unitTree(t, map[string]string{unit: r})
 	if err := os.Chmod(root+unit, 0); err != nil {
 		t.Fatal(err)
@@ -544,7 +545,8 @@ func TestValidateRejectsUnplainAndHiddenPaths(t *testing.T) {
 func TestReleasedUnitTemplates(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		"d1144c60096d39e0483646cfc9c738bfb7cf529639ff0d661b6dab5e4de6f535", // current (v0.3.0)
+		"3eeb24d1a586cf1cafa789a0d429f60f461c770ef0a016728bb79cb587b39553", // current
+		"d1144c60096d39e0483646cfc9c738bfb7cf529639ff0d661b6dab5e4de6f535", // v0.3.0 to v0.5.0
 		"caf62128459cc56043490f772cf999d770b198aee1069c4f4819b671ec904089", // v0.1.0 and v0.2.0
 	}
 	texts := releasedUnitTexts

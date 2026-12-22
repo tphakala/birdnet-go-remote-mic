@@ -275,6 +275,25 @@ boards such as the Pi Zero W. A service started under another policy (realtime
 or idle, for example with `CPUSchedulingPolicy=` in a drop-in or with `chrt`)
 keeps it.
 
+The unit also sets `CPUWeight=1000` (the systemd default is 100), so when the
+CPU is busy the appliance gets its share before the other system services,
+which keeps the encoder running on a single core board. An idle CPU is shared
+as before. The weight ranks system services against each other only: programs
+started from a login session, over ssh or on a desktop, compete with all system
+services together as one group. While it is set, neither `Nice=` nor the idle
+policy ranks one system service against another; use `CPUWeight=` for that too.
+
+An install made by an earlier release gets it by updating, re-running `service
+install` and restarting the service, or with a drop-in of its own, such as
+`/etc/systemd/system/remote-mic.service.d/cpu.conf`:
+
+```ini
+[Service]
+CPUWeight=1000
+```
+
+Then run `sudo systemctl daemon-reload` and `sudo systemctl restart remote-mic`.
+
 ### Zero-config first start
 
 With no config file, the appliance boots with defaults and no devices, so the
