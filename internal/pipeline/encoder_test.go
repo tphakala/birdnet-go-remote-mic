@@ -106,7 +106,11 @@ func TestOpusStageIdleRunsNoEncode(t *testing.T) {
 	t.Parallel()
 	st, enc := countingStage(t)
 	idle := func() (bool, uint64) { return false, 0 }
-	if err := st.Run(audio.NewFakeSource(48000, 1, silence(8)), idle, func(Frame) error { return nil }); err != nil {
+	periods := make([]audio.Period, 8)
+	for i, buf := range silence(len(periods)) {
+		periods[i] = audio.Period{Buf: buf, Frames: opusPacketSamples(1), Captured: time.Now().Add(-time.Minute)}
+	}
+	if err := st.Run(audio.NewPeriodSource(48000, 1, periods), idle, func(Frame) error { return nil }); err != nil {
 		t.Fatalf("Run: got error %v, want none", err)
 	}
 	if enc.encodes != 0 || enc.reset != 0 {
@@ -146,9 +150,9 @@ func TestOpusStageResetsOncePerSession(t *testing.T) {
 }
 
 // TestOpusStageComplexityFollowsLag pins which complexity each packet is
-// encoded at as the stream falls behind and catches up, and that the encoder is
-// told only about a change. Every period is one packet and is stamped behind the
-// clock, which stands still in the bubble.
+// encoded at as the stream falls behind and catches up, that the encoder is told
+// only about a change, and that a change does not reset it. Every period is one
+// packet and is stamped behind the clock, which stands still in the bubble.
 func TestOpusStageComplexityFollowsLag(t *testing.T) {
 	t.Parallel()
 	const ms = time.Millisecond
@@ -196,6 +200,9 @@ func TestOpusStageComplexityFollowsLag(t *testing.T) {
 				}
 				if !slices.Equal(enc.asked, tc.asked) {
 					t.Errorf("SetComplexity calls: got %v, want %v", enc.asked, tc.asked)
+				}
+				if want := len(slices.Compact(slices.Clone(tc.sessions))); enc.reset != want {
+					t.Errorf("got %d resets, want %d (one per session)", enc.reset, want)
 				}
 			})
 		})
@@ -246,7 +253,7 @@ func TestOpusStageLimitsComplexityLog(t *testing.T) {
 	if len(asked) != periods {
 		t.Fatalf("got %d switches, want one per period (%d)", len(asked), periods)
 	}
-	low, back := strings.Count(logged, "Opus complexity at 4"), strings.Count(logged, "Opus complexity back to 10")
+	low, back := strings.Count(logged, ": 5s behind, Opus complexity at 4"), strings.Count(logged, ": 0s behind, Opus complexity back to 10")
 	if low != 3 || back != 3 {
 		t.Errorf("30 minutes of switching logged %d times at 4 and %d back to 10, want 3 and 3:\n%s", low, back, logged)
 	}

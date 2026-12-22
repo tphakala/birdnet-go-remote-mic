@@ -75,7 +75,7 @@ func TestBuildStageNamesStreamInLog(t *testing.T) {
 	if err := stage.Run(audio.NewPeriodSource(48000, 1, []audio.Period{late}), nil, func(pipeline.Frame) error { return nil }); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !strings.Contains(out.String(), "mic (/bird): ") {
-		t.Errorf("log %q does not name the device and the stream", out.String())
+	if want := "mic (/bird): "; !strings.Contains(out.String(), want) {
+		t.Errorf("got log %q, want it to name the device and the stream as %q", out.String(), want)
 	}
 }

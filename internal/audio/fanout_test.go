@@ -99,8 +99,8 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 	if got := dropped.Load(); got != extra {
 		t.Errorf("dropped = %d, want %d (queue holds %d, the rest drop)", got, extra, depth)
 	}
-	if !strings.Contains(out.String(), "dev (/bird): ") {
-		t.Errorf("log %q does not name the device and the stream", out.String())
+	if want := "dev (/bird): "; !strings.Contains(out.String(), want) {
+		t.Errorf("got log %q, want it to name the device and the stream as %q", out.String(), want)
 	}
 }
 
