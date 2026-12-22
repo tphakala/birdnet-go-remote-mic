@@ -32,7 +32,9 @@
 //     card open (audited like a view, in every combination), and that nothing
 //     in it passes its card's right edge;
 //   - once, at a tablet width, that the Stream Status table fits its scroll
-//     box with the mock's long file: device id in it.
+//     box with the mock's long file: device id in it;
+//   - once, in both color schemes with forced colors on (Windows High Contrast),
+//     that switches, Opus channels, tabs and CLIP buttons show whether they are on.
 //
 // It runs every combination of theme, viewport width and browser default font
 // size, over each view plus the open notification panel, theme menu and error
@@ -1087,6 +1089,9 @@ async function pollNow(page: Page): Promise<void> {
   });
 }
 
+// The device the settings checks share: Opus, one of two channels, stream off.
+const HEDGE = "usb:0c76:161f";
+
 // deviceCard, settingsField and openSettings reach the Dashboard card of the
 // device whose id starts with device, a field of its settings form by the end of
 // its id, and the form itself.
@@ -1246,7 +1251,7 @@ async function checkSettingsSelects(page: Page, server: MockServer, findings: Fi
     await pick("mode", "pcm");
     await expect("a mode pick", "pcm, rate 48000, channels 1, no bitrate, dirty");
     // Hedge: Opus, one of two channels, the default bitrate.
-    await open("usb:0c76:161f");
+    await open(HEDGE);
     await expect("opening Hedge", "opus, rate 48000, channels 1 (Opus), bitrate 128000, clean");
     await pick("rate", "88200");
     await expect("an 88.2 kHz pick in Opus", "opus, rate 88200 invalid, channels 1 (Opus), bitrate 128000, dirty");
@@ -1317,7 +1322,6 @@ async function checkSettingsSave(page: Page, server: MockServer, findings: Findi
   const expect = (what: string, got: string, want: string): void => {
     if (got !== want) fail(what, `${what}: got "${got}", want "${want}"`);
   };
-  const HEDGE = "usb:0c76:161f";
   const FEEDER = "hw:5,0";
   try {
     await page.evaluate(() => {
@@ -1417,6 +1421,71 @@ async function checkStreamTableFits(browser: Browser, serverUrl: string, finding
         detail: `table scrollWidth ${m.scrollWidth}px > clientWidth ${m.clientWidth}px at ${TABLET_WIDTH}px`,
       });
     }
+  } finally {
+    await context.close();
+  }
+}
+
+// checkForcedColors opens Hedge's settings with forced colors on (Windows High
+// Contrast) and checks that a control that is on differs from one that is off,
+// and that the mark or text in it can be seen. Hedge has its stream off, both of
+// its other switches on, and one of two Opus channels selected.
+async function checkForcedColors(browser: Browser, serverUrl: string, findings: Finding[]): Promise<void> {
+  let where = "forced colors";
+  const fail = (key: string, detail: string): void => {
+    findings.push({ kind: "render", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
+  };
+  // Reduced motion cuts the color transitions, so no read lands inside one.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, forcedColors: "active", reducedMotion: "reduce" });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${serverUrl}/#/dashboard`);
+    await openSettings(page, HEDGE);
+    for (const scheme of THEMES) {
+      where = `forced colors, ${scheme}`;
+      await page.emulateMedia({ colorScheme: scheme });
+      // Each control as its state, the color that shows it, and that of the mark
+      // or text in it.
+      const controls = await page.evaluate((card: string) => {
+        const color = (el: Element, pseudo?: string): string => getComputedStyle(el, pseudo).backgroundColor;
+        const inputs = (group: string): HTMLInputElement[] => [...document.querySelectorAll<HTMLInputElement>(`${card} ${group} input`)];
+        // The mock clips every meter at once, so compare two copies of a button.
+        const clip = [true, false].map((on) => {
+          const button = document.querySelector(".clip-latch-btn")?.cloneNode(true) as HTMLElement;
+          button.classList.toggle("clipped", on);
+          document.querySelector("#channel-rack")?.append(button);
+          const read = { on, box: color(button), mark: getComputedStyle(button).color };
+          button.remove();
+          return read;
+        });
+        return {
+          switches: inputs(".switch-control").map((el) => {
+            const track = el.nextElementSibling as Element;
+            return { on: el.checked, box: color(track), mark: color(track.firstElementChild as Element) };
+          }),
+          channels: inputs(".opus-select").map((el) => ({ on: el.checked, box: color(el), mark: color(el, "::after") })),
+          tabs: [...document.querySelectorAll(".nav-item")].map((el) => {
+            const style = getComputedStyle(el);
+            return { on: el.classList.contains("active"), box: style.borderTopColor, mark: style.color };
+          }),
+          "clip buttons": clip,
+        };
+      }, deviceCard(HEDGE));
+      for (const [name, list] of Object.entries(controls)) {
+        const on = list.filter((c) => c.on);
+        const off = list.filter((c) => !c.on);
+        if (on.length === 0 || off.length === 0) {
+          fail(`${name} not found`, `found ${on.length} ${name} on and ${off.length} off, want both`);
+          continue;
+        }
+        // The missing mark of an unselected channel is transparent, so it differs too.
+        const hidden = list.find((c) => c.mark === c.box);
+        if (hidden) fail(`${name} mark`, `the mark of ${name} that are ${hidden.on ? "on" : "off"} has the color of the box around it`);
+        if (on.some((a) => off.some((b) => a.box === b.box))) fail(`${name} state`, `${name} that are on have the same color as those that are off`);
+      }
+    }
+  } catch (err) {
+    fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     await context.close();
   }
@@ -1686,6 +1755,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
         await checkMovedCardFocus(page, server, findings);
         await checkSettingsSelects(page, server, findings);
         await checkSettingsSave(page, server, findings);
+        await checkForcedColors(browser, serverUrl, findings);
       }
       if (views.includes("system")) {
         await checkModals(page, server, findings);
