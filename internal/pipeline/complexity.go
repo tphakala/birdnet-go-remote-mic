@@ -7,11 +7,11 @@ import (
 
 // A stream whose encoder gets too little CPU falls behind until the queue in
 // front of its stage is full and audio is lost. The Opus stage lowers the
-// encoder's complexity before that, since slightly lower quality for a while is
-// better than a gap.
+// encoder's complexity once a stream is well behind, since slightly lower
+// quality for a while is better than a gap.
 const (
-	// opusComplexity is what every play session starts at, opusComplexityBehind
-	// what a stream that is behind is encoded at.
+	// opusComplexity is what a stream that keeps up is encoded at,
+	// opusComplexityBehind what one that is behind is encoded at.
 	opusComplexity       = 10
 	opusComplexityBehind = 4
 	// opusBehind is how far behind a stream has to be to switch down. After a
@@ -34,10 +34,10 @@ type complexitySwitch struct {
 	name    string // the stream, for the log
 	current int    // the encoder's complexity
 	lowered int    // how often it was lowered
-	// logAt is when a switch down was last logged. logged reports whether the
-	// latest one was, so the switch back is logged with it or not at all.
-	logAt  time.Time
+	// logged reports whether the log has the stream at the lower complexity, and
+	// logAt when it last said so.
 	logged bool
+	logAt  time.Time
 }
 
 // follow sets the complexity for a period read behind after it was captured.
@@ -51,25 +51,34 @@ func (c *complexitySwitch) follow(behind time.Duration, newSession bool) {
 	case behind < opusCaughtUp || newSession:
 		want = opusComplexity
 	}
-	if want == c.current {
-		return
-	}
 	// go-opus takes any complexity from 1 to 10. If it refused one, a later period
 	// would ask again.
-	if c.enc.SetComplexity(want) != nil {
+	if want != c.current && c.enc.SetComplexity(want) == nil {
+		c.current = want
+		if want == opusComplexityBehind {
+			c.lowered++
+		}
+	}
+	c.logState(behind)
+}
+
+// logState logs that the stream is at the lower complexity, at most once per
+// complexityLogEvery, and its return from there if that was logged. One that the
+// limit held back is logged later if the stream is still there.
+func (c *complexitySwitch) logState(behind time.Duration) {
+	low := c.current == opusComplexityBehind
+	if low == c.logged {
 		return
 	}
-	c.current = want
-	behind = behind.Round(100 * time.Millisecond)
-	if want == opusComplexityBehind {
-		c.lowered++
-		now := time.Now()
-		c.logged = now.Sub(c.logAt) >= complexityLogEvery
-		if c.logged {
-			c.logAt = now
-			log.Printf("%s: %v behind, lowering the Opus complexity to %d until it has caught up (total: %d, logged at most every %v)", c.name, behind, want, c.lowered, complexityLogEvery)
-		}
-	} else if c.logged {
-		log.Printf("%s: %v behind, Opus complexity back to %d", c.name, behind, want)
+	if !low {
+		c.logged = false
+		log.Printf("%s: %v behind, Opus complexity back to %d", c.name, behind.Round(100*time.Millisecond), c.current)
+		return
 	}
+	now := time.Now()
+	if now.Sub(c.logAt) < complexityLogEvery {
+		return
+	}
+	c.logged, c.logAt = true, now
+	log.Printf("%s: %v behind, Opus complexity at %d until it has caught up (total: %d, logged at most every %v)", c.name, behind.Round(100*time.Millisecond), c.current, c.lowered, complexityLogEvery)
 }

@@ -202,23 +202,23 @@ func TestOpusStageComplexityFollowsLag(t *testing.T) {
 	}
 }
 
-// TestOpusStageLimitsComplexityLog pins that a stream which keeps switching
-// logs one switch down per complexityLogEvery, each with its switch back, and
-// that the total in the line counts the ones not logged.
-func TestOpusStageLimitsComplexityLog(t *testing.T) {
-	// Not parallel: it swaps the process-wide log output.
+// complexityLog runs an Opus stage over n periods, one every 10 s, each 5 s
+// behind if behind says so and on time otherwise. It returns what the stage
+// logged and the complexities it asked for. It swaps the process-wide log
+// output, so its tests must not be parallel.
+func complexityLog(t *testing.T, n int, behind func(i int) bool) (logged string, asked []int) {
+	t.Helper()
 	var out bytes.Buffer
 	prev := log.Writer()
 	log.SetOutput(&out)
 	t.Cleanup(func() { log.SetOutput(prev) })
 	synctest.Test(t, func(t *testing.T) {
-		// One period every 10 s for half an hour, in turn 5 s behind and on time.
 		const step = 10 * time.Second
 		start := time.Now()
-		periods := make([]audio.Period, 180)
-		for i, buf := range silence(len(periods)) {
+		periods := make([]audio.Period, n)
+		for i, buf := range silence(n) {
 			at := start.Add(time.Duration(i+1) * step)
-			if i%2 == 0 {
+			if behind(i) {
 				at = at.Add(-5 * time.Second)
 			}
 			periods[i] = audio.Period{Buf: buf, Frames: opusPacketSamples(1), Captured: at}
@@ -231,16 +231,42 @@ func TestOpusStageLimitsComplexityLog(t *testing.T) {
 		if err := st.Run(audio.NewPeriodSource(48000, 1, periods), gate, func(Frame) error { return nil }); err != nil {
 			t.Fatalf("Run: got error %v, want none", err)
 		}
-		if len(enc.asked) != len(periods) {
-			t.Fatalf("got %d switches, want one per period (%d)", len(enc.asked), len(periods))
-		}
+		asked = enc.asked
 	})
-	down, back := strings.Count(out.String(), "lowering"), strings.Count(out.String(), "back to")
-	if down != 3 || back != 3 {
-		t.Errorf("30 minutes of switching logged %d switches down and %d back, want 3 and 3:\n%s", down, back, out.String())
+	return out.String(), asked
+}
+
+// TestOpusStageLimitsComplexityLog pins that a stream which keeps switching
+// logs the lower complexity once per complexityLogEvery, each time with its
+// return, and that the total in the line counts the ones not logged.
+func TestOpusStageLimitsComplexityLog(t *testing.T) {
+	// Half an hour, in turn behind and on time.
+	const periods = 180
+	logged, asked := complexityLog(t, periods, func(i int) bool { return i%2 == 0 })
+	if len(asked) != periods {
+		t.Fatalf("got %d switches, want one per period (%d)", len(asked), periods)
+	}
+	low, back := strings.Count(logged, "Opus complexity at 4"), strings.Count(logged, "Opus complexity back to 10")
+	if low != 3 || back != 3 {
+		t.Errorf("30 minutes of switching logged %d times at 4 and %d back to 10, want 3 and 3:\n%s", low, back, logged)
 	}
 	// The third is logged 20 minutes after the first, 60 switches down later.
-	if !strings.Contains(out.String(), "total: 61") {
-		t.Errorf("log does not count the switches it left out, want a total of 61:\n%s", out.String())
+	if !strings.Contains(logged, "total: 61") {
+		t.Errorf("log does not count the switches it left out, want a total of 61:\n%s", logged)
+	}
+}
+
+// TestOpusStageLogsLastingLowComplexity pins that the log does not end on a
+// return to 10 while the stream stays at 4: a second switch down that the limit
+// held back is logged once the limit has passed, and only once.
+func TestOpusStageLogsLastingLowComplexity(t *testing.T) {
+	// Behind, on time, then behind for 20 minutes.
+	logged, asked := complexityLog(t, 122, func(i int) bool { return i != 1 })
+	if want := []int{4, 10, 4}; !slices.Equal(asked, want) {
+		t.Fatalf("SetComplexity calls: got %v, want %v", asked, want)
+	}
+	low, back := strings.Count(logged, "Opus complexity at 4"), strings.Count(logged, "Opus complexity back to 10")
+	if low != 2 || back != 1 || !strings.Contains(logged, "total: 2") {
+		t.Errorf("logged %d times at 4 and %d back to 10, want 2 and 1 with a total of 2 last:\n%s", low, back, logged)
 	}
 }
