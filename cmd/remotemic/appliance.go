@@ -808,18 +808,23 @@ func (a *appliance) openAndStart(dev *config.Device) *deviceRuntime {
 
 // grantedNote is the capture log's suffix naming the geometry the driver
 // granted rt, opened at ladder step, and saying so when the driver allowed less
-// buffer than the step asked for. A source that reports no geometry (a file
-// source) adds nothing.
+// buffer than the step asked for. It warns when the period is longer than a
+// level window, compared in the whole milliseconds it prints. A source that
+// reports no geometry (a file source) adds nothing.
 func grantedNote(rt *deviceRuntime, step int) string {
 	g := rt.geometry
 	if g.Periods == 0 || rt.rate <= 0 {
 		return ""
 	}
 	buf := g.RingFrames()
+	period, window := frameMillis(int64(g.PeriodFrames), rt.rate), levels.Window.Milliseconds()
 	note := fmt.Sprintf(", period %d frames x %d (%d ms, %d ms buffer)", g.PeriodFrames, g.Periods,
-		frameMillis(int64(g.PeriodFrames), rt.rate), frameMillis(buf, rt.rate))
+		period, frameMillis(buf, rt.rate))
 	if want := int64(geometryFor(rt.rate, step).BufferFrames); want > 0 && buf < want {
 		note += fmt.Sprintf(", less than the %d ms buffer asked for", frameMillis(want, rt.rate))
+	}
+	if period > window {
+		note += fmt.Sprintf("; warning: the period is longer than the %d ms level window, so some level windows have no new audio", window)
 	}
 	return note
 }

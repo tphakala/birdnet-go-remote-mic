@@ -23,11 +23,11 @@ import (
 // step asks for a period and a minimum buffer; the driver may grant a nearby
 // period or a shorter buffer and the open still succeeds. Step 1 doubles the
 // buffer target at the same period. The period stays at 60 ms because Opus
-// packets are at most 60 ms (internal/pipeline) and the levels sampler's
-// 100 ms window (internal/levels/levels.go) must normally hold at least one
-// period. The library's shortfall check spans 20 buffers of audio (at least
-// 2 s), so with the full buffer granted (9 periods of 60 ms at step 0) it takes
-// about 10.8 s at step 0 and about 20 s at step 1.
+// packets are at most 60 ms (internal/pipeline) and a levels.Window must
+// normally hold at least one period; the capture log warns when the driver
+// grants a longer one (grantedNote). The library's shortfall check spans 20
+// buffers of audio (at least 2 s), so with the full buffer granted (9 periods
+// of 60 ms at step 0) it takes about 10.8 s at step 0 and about 20 s at step 1.
 var geometryLadder = [...]struct {
 	period, buffer time.Duration
 }{

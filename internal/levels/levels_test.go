@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -42,7 +43,7 @@ func repeat(s int16, n int) []int16 {
 func meterN(channels int) *Meter {
 	var subs atomic.Int32
 	subs.Store(1)
-	return &Meter{subs: &subs, ch: make([]chanAccum, channels)}
+	return newMeter(&subs, channels)
 }
 
 // meterWithSubs returns a mono meter whose subscriber gate is already open.
@@ -116,12 +117,6 @@ func TestEmptyWindowHoldsLastAudioUntilGrace(t *testing.T) {
 		{Channel: 0, PeakDbfs: dbfsFloor, RmsDbfs: dbfsFloor},
 		{Channel: 1, PeakDbfs: dbfsFloor, RmsDbfs: dbfsFloor},
 	}
-	// stray leaves a late peak and clip flag on channel 0 with no counted frame,
-	// as an Observe whose count landed in an earlier window would.
-	stray := func() {
-		nm.meter.ch[0].peak.Store(math.MaxInt16)
-		nm.meter.ch[0].clipped.Store(true)
-	}
 	check := func(step string, d DeviceLevels, wantEmpty bool, want []ChannelLevels) {
 		t.Helper()
 		if d.Empty != wantEmpty {
@@ -132,9 +127,7 @@ func TestEmptyWindowHoldsLastAudioUntilGrace(t *testing.T) {
 		}
 	}
 
-	// (a) Nothing held yet: the first empty window is Empty at the floor, and a
-	// stray in a zero-count channel never reaches the event.
-	stray()
+	// (a) Nothing held yet: the first empty window is Empty at the floor.
 	check("(a) first empty window", nm.sample(t0), true, floor)
 
 	// (b) A measured window: left half scale, right quarter scale.
@@ -150,9 +143,8 @@ func TestEmptyWindowHoldsLastAudioUntilGrace(t *testing.T) {
 	approx(t, measured.Channels[0].PeakDbfs, -6.0206, 0.01, "(b) left peak")
 	approx(t, measured.Channels[1].PeakDbfs, -12.0412, 0.01, "(b) right peak")
 
-	// (c) The read reset the counts, so the next window has no audio: it repeats
-	// (b) and drops the stray.
-	stray()
+	// (c) The read drained the meter, so the next window has no audio: it
+	// repeats (b).
 	start := t0.Add(200 * time.Millisecond)
 	check("(c) empty window after audio", nm.sample(start), true, measured.Channels)
 
@@ -165,23 +157,19 @@ func TestEmptyWindowHoldsLastAudioUntilGrace(t *testing.T) {
 	// (f) And stays so: the run of empty windows does not restart its grace.
 	check("(f) after expiry", nm.sample(start.Add(emptyGrace+100*time.Millisecond)), false, floor)
 
-	// (g) Only channel 0 counted frames (a sample landing between two channels
-	// of one Observe): that is audio, and channel 1 reads the floor.
-	acc := &nm.meter.ch[0]
-	acc.count.Store(100)
-	acc.sumSq.Store(100 * 16384 * 16384)
-	acc.peak.Store(16384)
-	partial := nm.sample(start.Add(emptyGrace + 200*time.Millisecond))
-	if partial.Empty {
-		t.Fatal("(g) a window where one channel counted frames is Empty")
+	// (g) Audio returns after the grace, on the right channel only.
+	nm.meter.Observe(pcm(slices.Repeat([]int16{0, 16384}, 100)...))
+	returned := nm.sample(start.Add(emptyGrace + 200*time.Millisecond))
+	if returned.Empty {
+		t.Fatal("(g) Empty = true for a window with audio, want false")
 	}
-	approx(t, partial.Channels[0].PeakDbfs, -6.0206, 0.01, "(g) left peak")
-	if partial.Channels[1] != floor[1] {
-		t.Errorf("(g) right = %+v, want %+v", partial.Channels[1], floor[1])
+	if returned.Channels[0] != floor[0] {
+		t.Errorf("(g) left = %+v, want %+v", returned.Channels[0], floor[0])
 	}
+	approx(t, returned.Channels[1].PeakDbfs, -6.0206, 0.01, "(g) right peak")
 
 	// (h) The hold was refreshed by (g), not left at (b).
-	check("(h) hold refreshed", nm.sample(start.Add(emptyGrace+300*time.Millisecond)), true, partial.Channels)
+	check("(h) hold refreshed", nm.sample(start.Add(emptyGrace+300*time.Millisecond)), true, returned.Channels)
 
 	// (i) Digital silence counts frames: it is audio at the floor, not an
 	// empty window repeating (g).
@@ -210,7 +198,7 @@ func TestEmptyWindowRepeatsLevelsOnTheWire(t *testing.T) {
 
 func TestMeterSubscriberGate(t *testing.T) {
 	var subs atomic.Int32 // starts at 0: no subscribers
-	m := &Meter{subs: &subs, ch: make([]chanAccum, 1)}
+	m := newMeter(&subs, 1)
 	m.Observe(pcm(repeat(math.MaxInt16, 256)...))
 	d, _ := m.sample("x")
 	if d.Channels[0].PeakDbfs != dbfsFloor || d.Channels[0].RmsDbfs != dbfsFloor || d.Channels[0].Clipped {
@@ -431,9 +419,7 @@ func TestRunBroadcastsLevels(t *testing.T) {
 // and reports independent levels: a half-scale left channel and a silent right
 // channel must not bleed into each other, and each carries its own index.
 func TestMeterPerChannel(t *testing.T) {
-	var subs atomic.Int32
-	subs.Store(1)
-	m := &Meter{subs: &subs, ch: make([]chanAccum, 2)}
+	m := meterN(2)
 	// Interleaved L,R frames: left at half scale (16384), right silent.
 	const frames = 300
 	samples := make([]int16, 0, frames*2)
@@ -456,6 +442,82 @@ func TestMeterPerChannel(t *testing.T) {
 	approx(t, d.Channels[1].RmsDbfs, dbfsFloor, 0.001, "right rms (silent)")
 	if d.Channels[0].Clipped || d.Channels[1].Clipped {
 		t.Error("half-scale and silence must not clip")
+	}
+}
+
+// silentAndFullScale returns a stereo meter with its subscriber gate open and a
+// 100 ms period at 48 kHz: channel 0 digital silence, channel 1 full scale.
+func silentAndFullScale() (m *Meter, period []byte) {
+	return meterN(2), pcm(slices.Repeat([]int16{0, math.MaxInt16}, 4800)...)
+}
+
+// TestPeriodLandsInOneWindow samples while another goroutine observes. The
+// signal is constant, so every window that holds whole periods reads the same
+// levels however many it holds, and any other reading is part of a period. It
+// needs two CPUs to interleave the goroutines; on one it can pass untested.
+func TestPeriodLandsInOneWindow(t *testing.T) {
+	t.Parallel()
+	m, period := silentAndFullScale()
+	m.Observe(period)
+	want, audio := m.sample("x")
+	if !audio {
+		t.Fatal("audio = false for a window with one period, want true")
+	}
+
+	var wg sync.WaitGroup
+	var done atomic.Bool
+	wg.Go(func() {
+		defer done.Store(true)
+		for range 200 {
+			m.Observe(period)
+		}
+	})
+	seen := 0
+	for running := true; running; {
+		running = !done.Load() // read before sampling: one more window after the last period
+		d, audio := m.sample("x")
+		if !audio {
+			continue
+		}
+		seen++
+		if !slices.Equal(d.Channels, want.Channels) {
+			t.Errorf("window = %+v, want %+v", d.Channels, want.Channels)
+			break
+		}
+	}
+	wg.Wait()
+	if seen == 0 {
+		t.Error("windows with audio = 0, want at least 1")
+	}
+}
+
+// TestMeterFoldsPeriodsIntoOneWindow checks that a second period adds to the
+// window instead of replacing it: a quiet period after a clipped one must keep
+// the peak and the clip flag, and the RMS covers the frames of both.
+func TestMeterFoldsPeriodsIntoOneWindow(t *testing.T) {
+	t.Parallel()
+	m := meterWithSubs()
+	m.Observe(pcm(repeat(math.MinInt16, 100)...))
+	m.Observe(pcm(repeat(0, 300)...))
+	d, _ := m.sample("x")
+	c := d.Channels[0]
+	approx(t, c.PeakDbfs, 0, 0.0001, "peak")
+	approx(t, c.RmsDbfs, -6.0206, 0.01, "rms") // a quarter of the energy
+	if !c.Clipped {
+		t.Error("clipped = false, want true")
+	}
+}
+
+// TestObserveDoesNotAllocate is not parallel: AllocsPerRun counts allocations
+// process-wide.
+func TestObserveDoesNotAllocate(t *testing.T) {
+	m, period := silentAndFullScale()
+	if got := testing.AllocsPerRun(100, func() { m.Observe(period) }); got != 0 {
+		t.Errorf("Observe allocations per period = %v, want 0", got)
+	}
+	// A closed subscriber gate would also read 0 above.
+	if _, audio := m.sample("x"); !audio {
+		t.Error("audio = false after the observed periods, want true")
 	}
 }
 

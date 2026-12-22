@@ -38,8 +38,10 @@ const dbfsFloor = FloorDbfs
 // 0 dBFS. A full-scale negative sample (-32768) has magnitude 32768.
 const fullScale = 32768.0
 
-// defaultInterval is the levels sampling and emit cadence (10 Hz).
-const defaultInterval = 100 * time.Millisecond
+// Window is the levels sampling and emit cadence (10 Hz). It is exported so the
+// capture log can warn about a capture period longer than one window, which
+// leaves windows that no period reached.
+const Window = 100 * time.Millisecond
 
 // emptyGrace is how long a run of windows that no capture period reached
 // repeats the last measured levels before it reads as the floor. Capture periods
@@ -81,30 +83,47 @@ type LevelsEvent struct {
 
 // Meter accumulates peak and RMS for one device over a measurement window. The
 // device's capture goroutine calls Observe; the hub's single sampler calls
-// sample. All shared state is atomic so no lock sits on the capture hot path.
-// subs is shared with the hub: when no client is subscribed, Observe returns
-// immediately, so idle metering costs nothing and the accumulators cannot grow.
+// sample. subs is shared with the hub: when no client is subscribed, Observe
+// returns immediately, so idle metering costs nothing.
+//
+// A capture period lands in one window whole, every channel and field of it, or
+// a reset drops it whole. The signal monitor acts on single windows, so part of
+// a period would read as a false digital zero. That is why the window sits
+// behind a mutex although Observe is on the capture path, and not in separate
+// atomics. Both sides hold mu only to copy, merge or clear a few words per
+// channel: sample math, dBFS math and allocation stay outside it, and nothing is
+// called with it held. Lock order is Hub.mu, then mu.
 type Meter struct {
-	subs *atomic.Int32
-	ch   []chanAccum // one accumulator per capture channel, fixed at creation
+	subs   *atomic.Int32
+	period []chanAccum // Observe's scratch, not guarded by mu
+
+	mu     sync.Mutex  // guards the elements of ch, and frames
+	ch     []chanAccum // the current window, one per capture channel; length fixed at creation
+	frames uint64      // frames per channel in the current window
 }
 
-// chanAccum holds one channel's atomic accumulators for the current window. It
-// must never be copied (it holds atomics); the Meter owns a fixed-length slice
-// of them, indexed by capture channel, allocated once at Meter creation.
+// newMeter returns a meter for channels capture channels, gated on subs.
+func newMeter(subs *atomic.Int32, channels int) *Meter {
+	return &Meter{
+		subs:   subs,
+		period: make([]chanAccum, channels),
+		ch:     make([]chanAccum, channels),
+	}
+}
+
+// chanAccum is one channel's accumulated samples, over one period or one window.
 type chanAccum struct {
-	peak    atomic.Uint32 // max |sample| this window
-	sumSq   atomic.Uint64 // sum of sample^2 this window
-	count   atomic.Uint64 // samples this window
-	clipped atomic.Bool   // any full-scale sample this window
+	sumSq   uint64 // sum of sample^2
+	peak    uint32 // max |sample|
+	clipped bool   // any full-scale sample
 }
 
-// Observe folds one interleaved S16LE period into the per-channel accumulators.
-// It deinterleaves by the meter's channel count (frame f of channel c sits at
-// interleaved index f*nch+c) and accumulates into stack locals per channel,
-// touching the atomics only once per channel per period rather than per sample.
-// It runs on the capture pump's OS thread, so it stays allocation-free and skips
-// all work when no client is watching.
+// Observe folds one interleaved S16LE period into the current window. It
+// deinterleaves by the meter's channel count (frame f of channel c sits at
+// interleaved index f*nch+c), accumulates the whole period into scratch, and
+// merges every channel under one short lock. It runs on the capture pump's OS
+// thread, so it stays allocation-free and skips all work when no client is
+// watching. Only one goroutine may call it: the scratch is not locked.
 func (m *Meter) Observe(pcm []byte) {
 	if m.subs != nil && m.subs.Load() == 0 {
 		return
@@ -118,86 +137,68 @@ func (m *Meter) Observe(pcm []byte) {
 		return
 	}
 	for c := range nch {
-		var peak uint32
-		var sumSq uint64
-		clipped := false
+		var acc chanAccum
 		for f := range frames {
 			s := int16(binary.LittleEndian.Uint16(pcm[(f*nch+c)*2:]))
-			if a := abs16(s); a > peak {
-				peak = a
-			}
-			sumSq += uint64(int64(s) * int64(s))
+			acc.peak = max(acc.peak, abs16(s))
+			acc.sumSq += uint64(int64(s) * int64(s))
 			if s == math.MaxInt16 || s == math.MinInt16 {
-				clipped = true
+				acc.clipped = true
 			}
 		}
-		acc := &m.ch[c]
-		acc.count.Add(uint64(frames))
-		acc.sumSq.Add(sumSq)
-		for {
-			cur := acc.peak.Load()
-			if peak <= cur {
-				break
-			}
-			if acc.peak.CompareAndSwap(cur, peak) {
-				break
-			}
-		}
-		if clipped {
-			acc.clipped.Store(true)
-		}
+		m.period[c] = acc
 	}
+
+	m.mu.Lock()
+	m.frames += uint64(frames)
+	for c := range m.ch {
+		w, p := &m.ch[c], &m.period[c]
+		w.sumSq += p.sumSq
+		w.peak = max(w.peak, p.peak)
+		w.clipped = w.clipped || p.clipped
+	}
+	m.mu.Unlock()
 }
 
-// sample drains the accumulators and returns the window's per-channel levels
-// and whether any channel counted a frame (audio; digital silence counts). The
-// hub decides what a window without audio reports (namedMeter.sample). A
-// zero-count channel reads the floor and drops any energy, peak or clip flag in
-// it: the swaps and an Observe in flight are not one atomic step, so those
-// belong to a period whose frames were counted in another window, or whose
-// count a first-consumer reset cleared. Otherwise a sample racing Observe may
-// shift a sliver of a channel's energy across its 100 ms window boundary; each
-// channel is deinterleaved into its own accumulator, so energy never crosses
-// between channels, and there is only ever one sampler, so no window is
-// double-counted. That jitter is invisible on a VU meter. It runs on the
-// sampler goroutine, not the hot path, so the per-call slice allocation is
-// fine.
+// sample drains the window and returns its per-channel levels and whether any
+// capture period reached it (audio; digital silence counts). A window without
+// audio computes to the floor; the hub decides what it reports
+// (namedMeter.sample). It runs on the sampler goroutine, not the hot path, so
+// the per-call slice allocations are fine.
 func (m *Meter) sample(name string) (d DeviceLevels, audio bool) {
-	chans := make([]ChannelLevels, len(m.ch))
-	for c := range m.ch {
-		acc := &m.ch[c]
-		peak := acc.peak.Swap(0)
-		sumSq := acc.sumSq.Swap(0)
-		count := acc.count.Swap(0)
-		clipped := acc.clipped.Swap(false)
-		if count == 0 {
-			chans[c] = ChannelLevels{Channel: c, PeakDbfs: dbfsFloor, RmsDbfs: dbfsFloor}
-			continue
-		}
-		audio = true
+	win := make([]chanAccum, len(m.ch))
+	frames := m.drain(win)
+
+	chans := make([]ChannelLevels, len(win))
+	for c := range win {
 		chans[c] = ChannelLevels{
 			Channel:  c,
-			PeakDbfs: dbfs(float64(peak) / fullScale),
-			RmsDbfs:  rmsDbfs(sumSq, count),
-			Clipped:  clipped,
+			PeakDbfs: dbfs(float64(win[c].peak) / fullScale),
+			RmsDbfs:  rmsDbfs(win[c].sumSq, frames),
+			Clipped:  win[c].clipped,
 		}
 	}
-	return DeviceLevels{Name: name, Channels: chans}, audio
+	return DeviceLevels{Name: name, Channels: chans}, frames > 0
 }
 
-// reset zeroes every channel's accumulators. The hub calls it through
+// drain copies the current window into dst, clears it, and returns the frames
+// per channel it held. A nil dst discards the window.
+func (m *Meter) drain(dst []chanAccum) (frames uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	copy(dst, m.ch)
+	clear(m.ch)
+	frames, m.frames = m.frames, 0
+	return frames
+}
+
+// reset discards the current window. The hub calls it through
 // namedMeter.reset, which also drops the held levels, under the hub lock,
 // mutually excluded with sample, when the first client subscribes so a new
-// session does not open on residual left in the meter from a previous one.
-func (m *Meter) reset() {
-	for c := range m.ch {
-		acc := &m.ch[c]
-		acc.peak.Store(0)
-		acc.sumSq.Store(0)
-		acc.count.Store(0)
-		acc.clipped.Store(false)
-	}
-}
+// session does not open on residual left in the meter from a previous one. An
+// Observe already past the subscriber gate may still merge its period after it;
+// that period is whole and current, so it belongs to the new session.
+func (m *Meter) reset() { m.drain(nil) }
 
 // abs16 returns the magnitude of s as a uint32, so that -32768 maps to 32768
 // rather than overflowing int16.
@@ -331,7 +332,7 @@ var (
 // NewHub returns a hub with the default 10 Hz sampling cadence.
 func NewHub() *Hub {
 	return &Hub{
-		interval: defaultInterval,
+		interval: Window,
 		bc:       sse.NewBroadcaster(sseBuffer),
 		taps:     make(map[*tap]struct{}),
 	}
@@ -346,7 +347,7 @@ func (h *Hub) Meter(name string, channels int) *Meter {
 	if channels < 1 {
 		channels = 1
 	}
-	m := &Meter{subs: &h.subs, ch: make([]chanAccum, channels)}
+	m := newMeter(&h.subs, channels)
 	h.mu.Lock()
 	h.meters = append(h.meters, namedMeter{name: name, meter: m})
 	h.mu.Unlock()
