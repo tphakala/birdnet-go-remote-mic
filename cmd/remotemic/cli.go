@@ -246,6 +246,13 @@ Run a command with -h to see its flags.
 // appliance). A shell that itself runs under systemd, or sudo -E, does.
 func startedBySystemd() bool { return os.Getenv("INVOCATION_ID") != "" }
 
+// runAsUnitCommand reports whether systemd runs this process as a unit's own
+// command (an Exec line such as the installed unit's ExecStartPre), rather
+// than a shell or script the unit started: it names the PID it started in
+// SYSTEMD_EXEC_PID (systemd.exec(5), since version 248), which a child
+// inherits but does not match.
+func runAsUnitCommand() bool { return os.Getenv("SYSTEMD_EXEC_PID") == strconv.Itoa(os.Getpid()) }
+
 // startedByInstalledUnit reports whether the installer's unit started this
 // process, as far as the process can tell: systemd started it with
 // $REMOTEMIC_CONFIG set, which that unit does. A unit written by hand, or a
@@ -412,8 +419,9 @@ func runListDevices(w io.Writer) error {
 // error for an invalid config (so `serve --check` exits nonzero, like
 // `nginx -t`), but a device that is not currently present is only noted, not
 // fatal, because the appliance tolerates a missing device by skipping it. A
-// file device is checked by opening its source, not by resolving hardware, and
-// host enumeration runs only when some device is not a file device.
+// file device is checked by opening its source (unless systemd runs the check,
+// see fileCheckStatus), not by resolving hardware, and host enumeration runs
+// only when some device is not a file device.
 func reportCheck(cfg *config.Config, w io.Writer) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -520,8 +528,15 @@ func hiddenNote(dir string) string {
 // fileCheckStatus describes what a file device would play right now, opening
 // the source as the appliance does (bounded by fileOpenTimeout): a status for
 // the device's line, and the indented lines that follow it (the output is
-// local, so skipped files are named, one line each).
+// local, so skipped files are named, one line each). Run by systemd as a
+// unit's command it opens nothing: a thread stuck in a hung mount can keep the
+// process from exiting, which as ExecStartPre= keeps the service from starting
+// for as long as the mount hangs. serve bounds its own open of an enabled
+// device, and logs a failure.
 func fileCheckStatus(d *config.Device, path string) (status, detail string) {
+	if runAsUnitCommand() {
+		return "file source, not opened when systemd runs this check", ""
+	}
 	var lines []string
 	cfg := fileSourceConfig(d, path)
 	cfg.Logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
