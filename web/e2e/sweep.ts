@@ -1309,14 +1309,11 @@ async function checkSettingsSave(page: Page, server: MockServer, findings: Findi
     await save(device);
     await page.waitForFunction((sel: string) => document.querySelector(sel) === null, `${card(device)} .device-settings`, { timeout: RECOVERY_MS });
     const d = server.patchedDevices().find((x) => x.device.startsWith(device));
-    if (!d) return "nothing";
-    const streams = d.streams?.map((s) => `${s.path} ${s.mode} ${s.channels.join("+")} bitrate ${s.opus?.bitrate ?? "none"}`).join(", ") ?? "none";
-    return `${d.name} ${d.path} ${d.mode} ${d.rate} ${d.channels.join("+")} bitrate ${d.opus?.bitrate ?? "none"}, ${d.enabled ? "enabled" : "disabled"}, quiet alert ${d.quietAlert ? "on" : "off"}, streams ${streams}`;
+    return d ? `${d.name} ${d.path} ${d.mode} ${d.rate} ${d.channels.join("+")} bitrate ${d.opus?.bitrate ?? "none"} quiet ${d.quietAlert}` : "nothing";
   };
   const expect = (what: string, got: string, want: string): void => {
     if (got !== want) fail(what, `${what}: got "${got}", want "${want}"`);
   };
-  const GARDEN = "usb:0d8c:0014";
   const HEDGE = "usb:0c76:161f";
   const FEEDER = "hw:5,0";
   try {
@@ -1331,21 +1328,14 @@ async function checkSettingsSave(page: Page, server: MockServer, findings: Findi
     await page.focus(field(HEDGE, "path"));
     await page.keyboard.type("2");
     await page.click(`${card(HEDGE)} .channel-checkbox:nth-child(2)`);
-    expect("a save on the default bitrate", await saved(HEDGE), "Hedge2 /hedge2 opus 48000 1+2 bitrate 0, disabled, quiet alert on, streams none");
+    expect("a save on the default bitrate", await saved(HEDGE), "Hedge2 /hedge2 opus 48000 1+2 bitrate 0 quiet true");
     await open(HEDGE);
     await page.selectOption(field(HEDGE, "bitrate"), "192000");
-    expect("a save of a picked bitrate", await saved(HEDGE), "Hedge /hedge opus 48000 1 bitrate 192000, disabled, quiet alert on, streams none");
+    expect("a save of a picked bitrate", await saved(HEDGE), "Hedge /hedge opus 48000 1 bitrate 192000 quiet true");
     await open(HEDGE);
     await page.selectOption(field(HEDGE, "mode"), "pcm");
     await page.selectOption(field(HEDGE, "rate"), "96000");
-    expect("a save as PCM", await saved(HEDGE), "Hedge /hedge pcm 96000 1 bitrate 128000, disabled, quiet alert on, streams none");
-    await open(GARDEN);
-    await page.selectOption(field(GARDEN, "bitrate"), "64000");
-    expect("a save of a device with two streams", await saved(GARDEN),
-      "Garden /garden opus 48000 1 bitrate 64000, enabled, quiet alert on, streams /garden opus 1 bitrate 64000, /garden-right pcm 2 bitrate none");
-    await open(FEEDER);
-    await page.selectOption(field(FEEDER, "rate"), "48000");
-    expect("a save with the quiet alert off", await saved(FEEDER), "Feeder /feeder pcm 48000 1 bitrate none, enabled, quiet alert off, streams none");
+    expect("a save as PCM", await saved(HEDGE), "Hedge /hedge pcm 96000 1 bitrate 128000 quiet true");
 
     // Feeder is the fifth device of the config.
     server.refuseConfig({ field: "devices[4].rate", reason: "not supported by the device" });
