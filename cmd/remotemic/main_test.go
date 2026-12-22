@@ -29,6 +29,7 @@ func TestMain(m *testing.M) {
 	_ = os.Unsetenv(configEnv)
 	installedConfig = func() (string, string, error) { return "", "", nil }
 	installedSpec = func() (service.ServiceSpec, error) { return service.ServiceSpec{}, nil }
+	outdatedUnitSettings = func() []string { return nil }
 	prodSandboxHiddenDir = sandboxHiddenDir
 	sandboxHiddenDir = func(string) (string, bool) { return "", false }
 	m.Run()

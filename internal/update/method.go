@@ -34,8 +34,9 @@ type Install struct {
 	CanApply bool
 	// Hint tells the operator how to update when CanApply is false.
 	Hint string
-	// ServiceBin is the binary the installed service unit runs, set only for
-	// MethodService; advice to re-run `service install` names it.
+	// ServiceBin is the running binary when the installed service unit runs
+	// it, for MethodService and MethodDeb; advice to re-run `service install`
+	// names it.
 	ServiceBin string
 	// ServiceBinUnsafe says why root must not run ServiceBin (someone other
 	// than root could change it), or is "" when it may.
@@ -93,18 +94,22 @@ type InstallEnv struct {
 // root may run it (see Install.RerunInstall).
 func DetectInstall(env InstallEnv) Install {
 	exe := filepath.Clean(env.Exe)
+	serviceBin, unsafe := "", ""
+	if env.ServiceBinPath != "" && filepath.Clean(env.ServiceBinPath) == exe {
+		serviceBin = exe
+		if env.RootOnly == nil {
+			unsafe = "its permissions were not checked"
+		} else if err := env.RootOnly(exe); err != nil {
+			unsafe = err.Error()
+		}
+	}
 	switch {
 	case env.DpkgOwns != nil && env.DpkgOwns(exe):
-		return Install{Method: MethodDeb, Hint: "Download the .deb for this system from the release page and install it with sudo apt install ./birdnet-go-remote-mic_*.deb"}
+		return Install{Method: MethodDeb, ServiceBin: serviceBin, ServiceBinUnsafe: unsafe, Hint: "Download the .deb for this system from the release page and install it with sudo apt install ./birdnet-go-remote-mic_*.deb"}
 	case isHomebrew(exe):
 		return Install{Method: MethodHomebrew, Hint: "Run brew upgrade birdnet-go-remote-mic"}
-	case env.ServiceBinPath != "" && filepath.Clean(env.ServiceBinPath) == exe:
-		inst := Install{Method: MethodService, ServiceBin: exe}
-		if env.RootOnly == nil {
-			inst.ServiceBinUnsafe = "its permissions were not checked"
-		} else if err := env.RootOnly(exe); err != nil {
-			inst.ServiceBinUnsafe = err.Error()
-		}
+	case serviceBin != "":
+		inst := Install{Method: MethodService, ServiceBin: serviceBin, ServiceBinUnsafe: unsafe}
 		updater := env.UpdaterBinPath != "" && filepath.Clean(env.UpdaterBinPath) == exe
 		inst.CanApply = updater && inst.ServiceBinUnsafe == ""
 		if !inst.CanApply {

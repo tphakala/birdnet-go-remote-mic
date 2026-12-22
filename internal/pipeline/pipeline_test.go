@@ -204,34 +204,6 @@ func TestBurstFramesSaturates(t *testing.T) {
 	}
 }
 
-// TestSubscriberDepth pins the subscriber queue depth: the burst a full
-// capture backlog makes, except that a PCM queue holds at most 8 MiB of
-// payload, and an unknown period length leaves the feed's default.
-func TestSubscriberDepth(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name                         string
-		mode                         config.Mode
-		rate, ch, periodFrames, nper int
-		want                         int
-	}{
-		{"48 kHz mono pcm is the burst", config.ModePCM, 48000, 1, 2880, 9, 9},
-		// 6 batches of 61440 bytes per period would make 204; 8 MiB holds 136.
-		{"384 kHz 8 ch pcm is capped at 8 MiB", config.ModePCM, 384000, 8, 23040, 34, 136},
-		// A period shorter than a batch makes frames of the period's 15360
-		// bytes, so 8 MiB holds 546 of them, not 136.
-		{"short pcm periods cap by period bytes", config.ModePCM, 384000, 8, 960, 1000, 546},
-		{"opus is not capped", config.ModeOpus, 48000, 1, 48000, 512, 8534},
-		{"unknown geometry keeps the default", config.ModePCM, 48000, 1, 0, 0, 0},
-	}
-	for _, tc := range cases {
-		s := config.Stream{Mode: tc.mode}
-		if got := pipeline.SubscriberDepth(&s, tc.rate, tc.ch, tc.periodFrames, tc.nper); got != tc.want {
-			t.Errorf("%s: SubscriberDepth = %d, want %d", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestOpusStageFraming(t *testing.T) {
 	t.Parallel()
 	const rate, ch = 48000, 1

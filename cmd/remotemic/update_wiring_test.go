@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tphakala/birdnet-go-remote-mic/internal/notify"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/update"
 )
 
@@ -284,4 +285,36 @@ func TestInstallDetectorLogsAStateDirMismatchOnce(t *testing.T) {
 	step("same mismatch again", filepath.Join(root, "new"), 0)
 	step("match", filepath.Join(root, "old"), 0)
 	step("mismatch returns", filepath.Join(root, "new"), 1)
+}
+
+// TestNoteOutdatedUnit pins that an outdated unit gives one notice and one log
+// line, each naming the missing setting and the commands that fix it, and that
+// a current unit gives neither.
+func TestNoteOutdatedUnit(t *testing.T) {
+	bin, _ := stateDirFixture(t)
+	orig := outdatedUnitSettings
+	t.Cleanup(func() { outdatedUnitSettings = orig })
+	out := captureLog(t)
+	center := notify.NewCenter()
+
+	outdatedUnitSettings = func() []string { return nil }
+	noteOutdatedUnit(center, t.TempDir())
+	if got := center.Active(); len(got) != 0 || out.Len() != 0 {
+		t.Fatalf("current unit: active %v, log %q, want neither", got, out.String())
+	}
+
+	outdatedUnitSettings = func() []string { return []string{"CPUWeight=1000"} }
+	noteOutdatedUnit(center, t.TempDir())
+	active := center.Active()
+	if len(active) != 1 || strings.Count(out.String(), "\n") != 1 {
+		t.Fatalf("outdated unit: active %v, log %q, want one of each", active, out.String())
+	}
+	if !strings.Contains(out.String(), "service: this run started from") {
+		t.Errorf("log %q, want a lowercase line that leads with the subsystem", out.String())
+	}
+	for _, want := range []string{"CPUWeight=1000", "sudo " + bin + " service install", update.RestartService} {
+		if !strings.Contains(active[0].Message, want) || !strings.Contains(out.String(), want) {
+			t.Errorf("message %q and log %q, want both to contain %q", active[0].Message, out.String(), want)
+		}
+	}
 }

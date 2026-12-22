@@ -112,11 +112,10 @@ type Fanout struct {
 }
 
 // fanoutConsumer is one downstream Source fed by a Fanout. Read blocks until a
-// period arrives or the feed closes (the shared reader ended). dropped is shared
-// with the owning stream runtime so a fan-out drop and a downstream frame drop
-// accumulate into the one "audio lost for this stream" counter the host monitor
-// reads. gate is the stream's play gate (nil means always active, untagged);
-// while it reports inactive the consumer is sent nothing and costs no copy.
+// period arrives or the feed closes (the shared reader ended). dropped is the
+// owning stream runtime's count of the periods lost here. gate is the stream's
+// play gate (nil means always active, untagged); while it reports inactive the
+// consumer is sent nothing and costs no copy.
 type fanoutConsumer struct {
 	rate, channels int
 	ch             chan Period
@@ -125,13 +124,12 @@ type fanoutConsumer struct {
 }
 
 // FanoutStream describes one fan-out consumer. Dropped, which is required,
-// counts the periods the consumer lost to a full queue; the caller shares it
-// with the stream's downstream frame-drop counter. Gate reports whether the
-// stream has any client playing and which play session it is
-// (rtspserver.Feed.Session): while it reports inactive the consumer is
-// sent no periods, since its stage would discard them unencoded anyway, and
-// each period sent carries the session in Period.Session. A nil Gate means
-// always active, with Period.Session left zero (Captured is still set).
+// counts the periods the consumer lost to a full queue. Gate reports whether
+// the stream has any client playing and which play session it is
+// (rtspserver.Feed.Session): while it reports inactive the consumer is sent no
+// periods, since its stage would discard them unencoded anyway, and each period
+// sent carries the session in Period.Session. A nil Gate means always active,
+// with Period.Session left zero (Captured is still set).
 type FanoutStream struct {
 	Dropped *atomic.Uint64
 	Gate    func() (active bool, session uint64)
@@ -249,12 +247,14 @@ func (f *Fanout) distribute(p Period) {
 		select {
 		case c.ch <- out:
 		default:
-			// The consumer's queue is full: its encoder or client is not keeping up.
-			// Drop this period for that stream only; the shared reader must not block
-			// or the capture overruns for every stream.
+			// The consumer's queue is full: its stage did not get enough CPU to keep
+			// up. A slow client is not the cause, since handing it a frame never
+			// blocks the stage (rtspserver.Feed.Push). Drop this period for that
+			// stream only; the shared reader must not block or the capture overruns
+			// for every stream.
 			n := c.dropped.Add(1)
 			if n%50 == 1 {
-				log.Printf("%s: fan-out dropping periods for a stream (encoder or client not keeping up, total: %d)", f.name, n)
+				log.Printf("%s: fan-out dropping periods for a stream: this host is too busy to process them in time (total: %d)", f.name, n)
 			}
 		}
 	}

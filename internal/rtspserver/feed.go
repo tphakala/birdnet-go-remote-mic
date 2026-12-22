@@ -32,15 +32,20 @@ const (
 	// fits in one batch, such as 48 kHz mono up to 80 ms). The appliance
 	// raises a stream's depth (NewFeedDepth) to hold the frames its stage
 	// makes from a full fan-out queue, about 8 s of audio
-	// (pipeline.SubscriberDepth).
+	// (pipeline.BurstFrames).
 	subQueueDepth = 64
-	// maxSubQueueDepth caps a subscriber queue. It fits every geometry the
-	// appliance asks for (8 s of 20 ms periods is 400 PCM frames); a driver
-	// that grants periods under about 16 ms can need more, and a slow
-	// subscriber then drops part of a burst, counted as dropped frames. The
-	// memory a stalled PCM client holds is bounded by
-	// pipeline.SubscriberDepth's 8 MiB cap.
-	maxSubQueueDepth = 512
+	// maxSubQueueDepth caps a subscriber queue in frames. It is the fan-out
+	// queue's own cap in periods (audio.FanoutDepth), so a client can hold a
+	// full fan-out queue of periods short enough to make one frame each. The
+	// slots cost 72 KiB per client; the payload they hold is bounded in bytes.
+	maxSubQueueDepth = 1024
+	// minSubQueueBytes and maxSubQueueBytes bound a subscriber queue's payload
+	// budget (NewFeedDepth). The lower one is the default and the fan-out
+	// queue's usual cap; a budget above it follows a fan-out queue that is
+	// larger, and the upper one keeps a misreported period from lifting it
+	// without limit.
+	minSubQueueBytes = 8 << 20
+	maxSubQueueBytes = 16 << 20
 )
 
 // FrameFeed is how the server attaches a playing client to a track's media.
@@ -57,16 +62,17 @@ type Subscription interface {
 }
 
 // Feed is a broadcast FrameFeed: the pipeline Pushes each frame once and every
-// subscribed client receives it from its own bounded queue, so one encode
-// serves all clients and a slow client drops only its own frames. Push copies
-// the payload once (whatever the client count) so the pipeline's buffer reuse
-// is safe; the clients share that read-only copy.
+// subscribed client receives it from its own queue, bounded in frames and in
+// payload bytes, so one encode serves all clients and a slow client drops only
+// its own frames. Push copies the payload once (whatever the client count) so
+// the pipeline's buffer reuse is safe; the clients share that read-only copy.
 type Feed struct {
 	mu        sync.Mutex               // serializes Subscribe and Sub.Close
 	snap      atomic.Pointer[feedSnap] // Push, Session and Clients read it in one load
 	done      chan struct{}            // closed by Close: the device is gone
 	closeOnce sync.Once
-	depth     int // each subscriber's queue capacity; never changes
+	depth     int   // each subscriber's queue capacity in frames; never changes
+	maxBytes  int64 // each subscriber's payload budget; never changes
 }
 
 // feedSnap is the immutable state Push and Session read: the play session and
@@ -79,21 +85,30 @@ type feedSnap struct {
 	subs  []*Sub // never mutated after publication
 }
 
-// NewFeed returns a Feed with no subscribers and the default queue depth.
-func NewFeed() *Feed { return NewFeedDepth(subQueueDepth) }
+// NewFeed returns a Feed with no subscribers and the default queue bounds.
+func NewFeed() *Feed { return NewFeedDepth(subQueueDepth, minSubQueueBytes) }
 
 // NewFeedDepth returns a Feed with no subscribers whose subscribers each queue
-// up to depth frames, clamped to [subQueueDepth, maxSubQueueDepth].
-func NewFeedDepth(depth int) *Feed {
-	f := &Feed{done: make(chan struct{}), depth: max(subQueueDepth, min(depth, maxSubQueueDepth))}
+// up to depth frames, clamped to [subQueueDepth, maxSubQueueDepth], holding up
+// to bytes of payload, clamped to [minSubQueueBytes, maxSubQueueBytes].
+func NewFeedDepth(depth int, bytes int64) *Feed {
+	f := &Feed{
+		done:     make(chan struct{}),
+		depth:    max(subQueueDepth, min(depth, maxSubQueueDepth)),
+		maxBytes: max(minSubQueueBytes, min(bytes, maxSubQueueBytes)),
+	}
 	f.snap.Store(&feedSnap{})
 	return f
 }
 
 // Sub is one client's subscription to a Feed; it implements Subscription.
 type Sub struct {
-	feed   *Feed
-	ch     chan pipeline.Frame
+	feed *Feed
+	ch   chan pipeline.Frame
+	// queued is the payload bytes in ch. Push adds a frame's after it sent the
+	// frame, so the count dips below zero for a moment when Next takes the
+	// frame in between.
+	queued atomic.Int64
 	closed bool // guarded by feed.mu
 }
 
@@ -134,7 +149,8 @@ func (f *Feed) Subscribe() (Subscription, error) {
 // tagged with another play session than the current one (pipeline.Frame.
 // Session; it was produced for an earlier stretch of playing and overtaken
 // while it was being encoded), it returns 0 without copying. An untagged frame
-// (session zero) is delivered to whoever plays.
+// (session zero) is delivered to whoever plays. Push has a single caller at a
+// time, the stream's stage: the payload budget relies on it.
 func (f *Feed) Push(fr pipeline.Frame) (dropped int) {
 	snap := f.snap.Load()
 	if len(snap.subs) == 0 || (fr.Session != 0 && fr.Session != snap.epoch) {
@@ -144,9 +160,17 @@ func (f *Feed) Push(fr pipeline.Frame) (dropped int) {
 	// pipeline.Frame later is carried without touching this.
 	cp := fr
 	cp.Payload = append([]byte(nil), fr.Payload...)
+	size := int64(len(cp.Payload))
 	for _, s := range snap.subs {
+		// With a single caller the queue can only shrink between this check and
+		// the send, so the budget is never exceeded.
+		if s.queued.Load()+size > f.maxBytes {
+			dropped++
+			continue
+		}
 		select {
 		case s.ch <- cp:
+			s.queued.Add(size)
 		default:
 			dropped++
 		}
@@ -200,6 +224,7 @@ func (s *Sub) Next(ctx context.Context) (pipeline.Frame, error) {
 	case <-s.feed.done:
 		return pipeline.Frame{}, ErrSourceClosed
 	case f := <-s.ch:
+		s.queued.Add(-int64(len(f.Payload)))
 		return f, nil
 	}
 }

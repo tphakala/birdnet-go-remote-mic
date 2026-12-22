@@ -181,8 +181,9 @@ func pcmBatchFrames(rate, ch int) int { return MaxBatchPackets * pcmPacketFrames
 // consecutive capture periods of periodFrames frames each, at rate with
 // channels selected (a PCM frame is a batch of packets). A subscriber queue
 // that holds this many frames takes a capture backlog of that many periods
-// without a drop; SubscriberDepth bounds that for PCM. Non-positive inputs
-// give zero, and a count beyond math.MaxInt32 gives math.MaxInt32.
+// without a drop, as long as their payload fits it too
+// (rtspserver.NewFeedDepth). Non-positive inputs give zero, and a count beyond
+// math.MaxInt32 gives math.MaxInt32.
 func BurstFrames(s *config.Stream, rate, channels, periodFrames, periods int) int {
 	if rate <= 0 || channels <= 0 || periodFrames <= 0 || periods <= 0 {
 		return 0
@@ -213,32 +214,6 @@ func BurstFrames(s *config.Stream, rate, channels, periodFrames, periods int) in
 		frames = n * per
 	}
 	return int(min(frames, math.MaxInt32))
-}
-
-// maxQueueBytes bounds the PCM payload one subscriber queue holds.
-const maxQueueBytes = 8 << 20
-
-// SubscriberDepth returns the subscriber queue depth for the stream s: the
-// BurstFrames of a full capture backlog of periods periods of periodFrames
-// frames, except that a PCM queue holds at most 8 MiB of payload, counted at
-// the largest frame the stage makes at that geometry (a batch, or a whole
-// period when that is shorter). A batch frame is up to MaxBatchPackets
-// packets, so without the cap a stalled client could hold the feed's maximum
-// of 512 frames of 61440 bytes each.
-// A queue capped below the burst makes a slow subscriber drop part of a stall
-// backlog, counted as dropped frames. An unknown period length
-// returns 0, the feed's default depth.
-func SubscriberDepth(s *config.Stream, rate, channels, periodFrames, periods int) int {
-	burst := BurstFrames(s, rate, channels, periodFrames, periods)
-	if s.Mode == config.ModeOpus || burst == 0 {
-		return burst
-	}
-	// BurstFrames returned non-zero, so every input is positive. The divisions
-	// are chained (floor(floor(a/b)/c) is floor(a/(b*c))) so no product can
-	// overflow, on 32-bit arm or with a channel count no capture produces.
-	frameFrames := min(pcmBatchFrames(rate, channels), periodFrames)
-	limit := max(maxQueueBytes/2/channels/frameFrames, 1)
-	return min(burst, limit)
 }
 
 type pcmStage struct{}

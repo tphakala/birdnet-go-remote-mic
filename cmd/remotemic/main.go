@@ -121,17 +121,18 @@ func main() {
 
 // streamRuntime bundles one stream fanned out from a device's shared capture: its
 // selecting source (the device's channels it carries), its pipeline stage, its
-// frame feed and its RTSP track. dropped counts audio lost for this stream,
-// whether the fan-out dropped a period (its encoder is slow) or a client's queue
-// dropped a frame (that client is slow; one count per client per frame); the
-// device sums them for the host monitor.
+// frame feed and its RTSP track. Audio lost for this stream is counted by where
+// it was lost: stageDropped counts the periods the fan-out dropped because the
+// stage was too slow to take them, clientDropped the frames dropped at a full
+// client queue (one count per client per frame).
 type streamRuntime struct {
-	stream  config.Stream
-	src     audio.Source
-	stage   pipeline.Stage
-	frames  *rtspserver.Feed
-	track   *rtspserver.Track
-	dropped atomic.Uint64
+	stream        config.Stream
+	src           audio.Source
+	stage         pipeline.Stage
+	frames        *rtspserver.Feed
+	track         *rtspserver.Track
+	stageDropped  atomic.Uint64
+	clientDropped atomic.Uint64
 	// encoded records that this stream's stage has emitted an encoded frame,
 	// which happens only while a client plays it (see pipeline.Stage). An
 	// unattended retry after this stream's encode fault waits for it before its
@@ -140,16 +141,21 @@ type streamRuntime struct {
 	encoded atomic.Bool
 }
 
+// droppedTotal is all audio lost for the stream, the figure the API reports.
+func (sr *streamRuntime) droppedTotal() uint64 {
+	return sr.stageDropped.Load() + sr.clientDropped.Load()
+}
+
 // noteDropped adds the drops a Feed.Push reported (one per client whose queue
-// was full) to the stream's counter, and logs at the first drop and then once
-// per 50 more, however they arrive. dev names the device for the log line.
+// was full) to the stream's client counter, and logs at the first drop and then
+// once per 50 more, however they arrive. dev names the device for the log line.
 func (sr *streamRuntime) noteDropped(dev string, n int) {
 	if n <= 0 {
 		return
 	}
-	drops := sr.dropped.Add(uint64(n))
+	drops := sr.clientDropped.Add(uint64(n))
 	if dropLogDue(drops, uint64(n)) {
-		log.Printf("%s (%s): dropping frames: a client is not keeping up (total drops: %d)", dev, sr.stream.Path, drops)
+		log.Printf("%s (%s): dropping frames because a client's queue is full: the client or its network is too slow, or this host is too busy (total drops: %d)", dev, sr.stream.Path, drops)
 	}
 }
 
@@ -253,14 +259,21 @@ func (rt *deviceRuntime) encodedAll(paths []string) bool {
 	return true
 }
 
-// droppedTotal sums every stream's dropped-audio counter, the device-level figure
-// the host monitor watches for a rising-drops condition.
+// droppedTotal sums every stream's lost audio, the device-level figure the API
+// reports.
 func (rt *deviceRuntime) droppedTotal() uint64 {
-	var n uint64
+	stage, client := rt.drops()
+	return stage + client
+}
+
+// drops sums the streams' two drop counters, which the host monitor watches
+// separately because their causes differ.
+func (rt *deviceRuntime) drops() (stage, client uint64) {
 	for _, sr := range rt.streams {
-		n += sr.dropped.Load()
+		stage += sr.stageDropped.Load()
+		client += sr.clientDropped.Load()
 	}
-	return n
+	return stage, client
 }
 
 // overruns is the capture's cumulative count of recovered overruns, the
@@ -334,11 +347,11 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 	rate, channels := base.Negotiated()
 	granted, _ := audio.NegotiatedGeometry(base)
 	// The fan-out queue holds about 8 s of audio (audio.FanoutDepth), and each
-	// subscriber the frames its stage makes from a full fan-out queue, a PCM
-	// queue up to 8 MiB of payload counted at the stage's largest frame
-	// (pipeline.SubscriberDepth). So a stage that falls behind and catches up, or
-	// a capture that delivers a backlog at once after a stall, loses nothing
-	// while the backlog fits both queues. Only a file source reports no geometry;
+	// subscriber everything its stage makes from a full fan-out queue, counted
+	// in frames (pipeline.BurstFrames) and in payload bytes. So a stage that
+	// falls behind and catches up, or a capture that delivers a backlog at once
+	// after a stall, loses nothing while the backlog fits the fan-out queue and
+	// the client's was empty. Only a file source reports no geometry;
 	// its period is filled in for the sizing alone, so the runtime still reports
 	// none.
 	sizing := granted
@@ -360,7 +373,10 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 			_ = base.Close()
 			return nil, fmt.Errorf("build sdp for %s: %w", s.Path, serr)
 		}
-		frames := rtspserver.NewFeedDepth(pipeline.SubscriberDepth(&s, rate, selCount, sizing.PeriodFrames, fanDepth))
+		// A full fan-out queue, in frames and in bytes of this stream's channels.
+		frames := rtspserver.NewFeedDepth(
+			pipeline.BurstFrames(&s, rate, selCount, sizing.PeriodFrames, fanDepth),
+			int64(fanDepth)*int64(sizing.PeriodFrames)*int64(2*selCount))
 		streams = append(streams, &streamRuntime{
 			stream: s,
 			stage:  stage,
@@ -584,7 +600,7 @@ func (p *runLockPublisher) flush() {
 				Severity: notify.SeverityWarning,
 				Category: notify.CategorySystem,
 				Key:      runLockKey,
-				Source:   "appliance",
+				Source:   applianceSource,
 				Title:    "Token commands may misread this appliance",
 				Message:  fmt.Sprintf("The run lock the token commands read cannot be written (%v); retrying every %s.", err, delay),
 			})
@@ -708,7 +724,7 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 			Severity: notify.SeverityWarning,
 			Category: notify.CategorySystem,
 			Key:      runLockKey,
-			Source:   "appliance",
+			Source:   applianceSource,
 			Title:    "Token commands cannot see this appliance",
 			Message:  fmt.Sprintf("The run lock %s could not be created, so remote-mic token commands edit the config file directly; restart the appliance once the directory is writable.", runlock.PathFor(cfgPath)),
 		})
@@ -898,6 +914,7 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 	// The appliance is up: report the outcome of an update that restarted it
 	// and tell a waiting root updater this version is healthy.
 	update.Boot(ctx, updateDir, version, center, log.Printf)
+	noteOutdatedUnit(center, updateDir)
 
 	srvErr := make(chan error, 1)
 	go func() { srvErr <- app.srv.ListenAndServe(ctx) }()
@@ -1186,14 +1203,14 @@ func instanceLabel(name, suffix string) string {
 	return announce.CutName(head+suffix, announce.NameBudget)
 }
 
-// fanoutStreams describes each stream's fan-out consumer: its drop counter,
-// shared with the stream's downstream frame drops, and its feed's play session,
-// so the fan-out sends an idle stream nothing instead of copied audio and tags
-// each period it sends with the session it was sent for.
+// fanoutStreams describes each stream's fan-out consumer: the stream's stage
+// drop counter and its feed's play session, so the fan-out sends an idle stream
+// nothing instead of copied audio and tags each period it sends with the
+// session it was sent for.
 func fanoutStreams(streams []*streamRuntime) []audio.FanoutStream {
 	out := make([]audio.FanoutStream, len(streams))
 	for i, sr := range streams {
-		out[i] = audio.FanoutStream{Dropped: &sr.dropped, Gate: sr.frames.Session}
+		out[i] = audio.FanoutStream{Dropped: &sr.stageDropped, Gate: sr.frames.Session}
 	}
 	return out
 }

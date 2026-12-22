@@ -45,12 +45,12 @@ func TestNoteDroppedCountsAndLogsOnce(t *testing.T) {
 	sr := &streamRuntime{}
 	sr.stream.Path = "/lossy"
 	sr.noteDropped("dev", 0) // a push nobody dropped
-	if got := sr.dropped.Load(); got != 0 || out.Len() != 0 {
+	if got := sr.clientDropped.Load(); got != 0 || out.Len() != 0 {
 		t.Fatalf("no drops: counter %d, log %q, want 0 and empty", got, out.String())
 	}
 	sr.noteDropped("dev", 2) // first drop, two clients
 	sr.noteDropped("dev", 1)
-	if got := sr.dropped.Load(); got != 3 {
+	if got := sr.clientDropped.Load(); got != 3 {
 		t.Errorf("counter = %d, want 3", got)
 	}
 	if got := strings.Count(out.String(), "dropping frames"); got != 1 {

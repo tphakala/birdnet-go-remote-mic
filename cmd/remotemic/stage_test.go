@@ -24,7 +24,7 @@ func TestFanoutStreamsWiresFeedAndDrops(t *testing.T) {
 		t.Fatalf("got %d fan-out streams, want %d", len(out), len(streams))
 	}
 	for i := range out {
-		if got, want := out[i].Dropped, &streams[i].dropped; got != want {
+		if got, want := out[i].Dropped, &streams[i].stageDropped; got != want {
 			t.Errorf("stream %d: got Dropped %p, want the stream's own counter %p", i, got, want)
 		}
 		if out[i].Gate == nil {

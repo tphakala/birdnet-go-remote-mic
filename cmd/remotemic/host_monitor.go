@@ -52,16 +52,16 @@ func (r hostReader) Disk() (total, used, avail int64, ok bool) {
 	return sysinfo.DiskUsageDetail(r.dataPath)
 }
 
-// deviceCounters returns the cumulative dropped-frame and capture-overrun counts
-// of every SERVING device for the host monitor, tagged with the runtime's Gen so
-// the monitor can tell a restarted runtime from its predecessor. A device that is
-// disabled, skipped, or failed is omitted, so the monitor sees it go absent and
-// resolves any active counter condition after the presence grace ("device
-// stopped") rather than clearing it with a misleading recovery message. A
-// restarted device gets a fresh runtime with a new Gen and counters that start at
-// zero; the monitor rebaselines when the Gen changes, falling back to a counter
-// that goes backwards. Each entry also says whether the device is a file
-// source, so the monitor words its overruns for it.
+// deviceCounters returns the cumulative stage-drop, client-drop and
+// capture-overrun counts of every SERVING device for the host monitor, tagged
+// with the runtime's Gen so the monitor can tell a restarted runtime from its
+// predecessor. A device that is disabled, skipped, or failed is omitted, so the
+// monitor sees it go absent and resolves any active counter condition after the
+// presence grace ("device stopped") rather than clearing it with a misleading
+// recovery message. A restarted device gets a fresh runtime with a new Gen and
+// counters that start at zero; the monitor rebaselines when the Gen changes,
+// falling back to a counter that goes backwards. Each entry also says whether
+// the device is a file source, so the monitor words its overruns for it.
 func (p *provider) deviceCounters() []monitor.DeviceCounters {
 	recs := p.deviceList()
 	out := make([]monitor.DeviceCounters, 0, len(recs))
@@ -70,7 +70,8 @@ func (p *provider) deviceCounters() []monitor.DeviceCounters {
 			continue
 		}
 		_, file := config.FileSourcePath(rt.dev.Device)
-		out = append(out, monitor.DeviceCounters{Name: rt.dev.Name, Gen: rt.gen, Dropped: rt.droppedTotal(), Overruns: rt.overruns(), File: file})
+		stage, client := rt.drops()
+		out = append(out, monitor.DeviceCounters{Name: rt.dev.Name, Gen: rt.gen, StageDropped: stage, ClientDropped: client, Overruns: rt.overruns(), File: file})
 	}
 	return out
 }

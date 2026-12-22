@@ -16,8 +16,11 @@ not break.
   driver granted. `Geometry.BufferFrames` is a minimum the driver may
   shorten; the appliance asks for 1 s (`cmd/remotemic/geometry.go`). The
   fan-out queue holds about 8 s, at most 8 MiB, and never less than the
-  granted ring up to 2 s, within 1024 periods (`FanoutDepth`); the
-  subscriber queues follow it (`pipeline.SubscriberDepth`). The capture adapters stamp
+  granted ring up to 2 s, within 1024 periods (`FanoutDepth`); each
+  subscriber queue takes what the stage makes from a full one
+  (`pipeline.BurstFrames`), within a payload budget per client of 8 MiB, or
+  the fan-out queue's size where that is larger, up to 16 MiB
+  (`rtspserver.NewFeedDepth`). The capture adapters stamp
   `Period.Captured` (the period end) from the read time less
   `Stream.QueuedFrames`, before any format reduction; the fan-out stamps only
   a period that arrives without one.
@@ -121,7 +124,11 @@ not break.
   that sets `ExecStart=` is refused); purge leaves a package-owned binary to
   dpkg. `packaging/deb/{postinst,prerm}` read the effective `ExecStart` from
   `systemctl show` (drop-ins included) and only try-restart such a unit after
-  an upgrade and stop it on removal.
+  an upgrade and stop it on removal. `OutdatedUnitSettings` names the
+  settings the unit this process runs from lacks, for the startup notice that
+  says how to rewrite it; a key new to `unitTemplate` is reported to existing
+  installs without further code, a changed value or another line of a key they
+  have is not.
 - `runlock`: advisory lock at `<config path>.lock` marking a live appliance,
   so token commands use its API instead of editing its config.
 - `atomicfile`: atomic durable file replace (config, certs).

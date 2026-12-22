@@ -591,7 +591,7 @@ func (rt *deviceRuntime) status() mgmtserver.DeviceStatus {
 				Path:            sr.stream.Path,
 				ClientConnected: clients > 0,
 				ClientCount:     clients,
-				DroppedFrames:   int64(sr.dropped.Load()),
+				DroppedFrames:   int64(sr.droppedTotal()),
 			})
 		}
 	}

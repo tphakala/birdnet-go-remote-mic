@@ -71,15 +71,18 @@ func execStartDropIn(name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
 	}
-	if files == nil {
-		return "", nil
-	}
-	for _, f := range files[1:] {
-		if fileSets(f, keyExecStart) {
-			return f.path, nil
+	return execStartOverride(files), nil
+}
+
+// execStartOverride returns the path of the first drop-in in files (as
+// loadUnit returns them) that sets ExecStart=, or "" when none does.
+func execStartOverride(files []unitFile) string {
+	for i, f := range files {
+		if i > 0 && fileSets(f, keyExecStart) {
+			return f.path
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // unitExecStart returns the value of the first ExecStart= line of the unit
@@ -94,10 +97,8 @@ func unitExecStart(name string) (val string, found bool, err error) {
 	if files == nil {
 		return "", false, nil
 	}
-	for _, f := range files[1:] {
-		if fileSets(f, keyExecStart) {
-			return "", false, fmt.Errorf("%s: %s replaces ExecStart=", name, f.path)
-		}
+	if p := execStartOverride(files); p != "" {
+		return "", false, fmt.Errorf("%s: %s replaces ExecStart=", name, p)
 	}
 	for _, line := range files[0].lines {
 		if key, val, ok := entry(line); ok && key == keyExecStart {
@@ -217,6 +218,59 @@ func specFromUnit(f unitFile) (ServiceSpec, error) {
 		}
 	}
 	return ServiceSpec{}, edited
+}
+
+// OutdatedUnitSettings returns the settings the current appliance unit has
+// and the installed unit this process runs from lacks (such as
+// "CPUWeight=1000"), because an earlier release wrote it: an update replaces
+// the binary, never the unit. A setting any drop-in names counts as present,
+// whatever its value, since a new unit would not override it. A setting whose
+// value changed between releases is not reported, nor is another line of a key
+// the unit already has. nil also means nothing can be said: this process does
+// not run in the installed unit, the unit cannot be read or was edited by hand,
+// or a drop-in replaces ExecStart=.
+func OutdatedUnitSettings() []string {
+	if !inApplianceUnit() {
+		return nil
+	}
+	files, err := loadUnit(DefaultUnitName)
+	if err != nil || files == nil {
+		return nil
+	}
+	spec, err := specFromUnit(files[0])
+	if err != nil || execStartOverride(files) != "" {
+		return nil
+	}
+	current, _ := Render(spec) // cannot fail: specFromUnit validated spec
+	var missing []string
+	for line := range strings.Lines(string(current)) {
+		line = strings.TrimSpace(line)
+		key, _, ok := entry(line)
+		if !ok || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !slices.ContainsFunc(files, func(f unitFile) bool { return fileSets(f, key) }) {
+			missing = append(missing, line)
+		}
+	}
+	return missing
+}
+
+// inApplianceUnit reports whether this process runs in the system's appliance
+// unit, from its control group: systemd names a service's group after the
+// unit. A unit of the same name in a user's own systemd (under user.slice)
+// does not count.
+func inApplianceUnit() bool {
+	raw, err := os.ReadFile(hostPath("/proc/self/cgroup"))
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(string(raw)) {
+		if strings.HasSuffix(strings.TrimSpace(line), "/"+DefaultUnitName) && !strings.Contains(line, "/user.slice/") {
+			return true
+		}
+	}
+	return false
 }
 
 // InstalledConfig reports the config path and service account of the

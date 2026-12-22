@@ -43,14 +43,15 @@ const (
 	// total, because a high MemFreePercent can push limit*1.25 past total, where
 	// available memory can never reach it and the warning would never clear.
 	memClearGapDivisor = 4
-	// dropsPerSecond is the dropped-frame rate above which a device's clients are
-	// judged not to be keeping up. It is the device-wide rate: every stream, every
-	// client (counted once per client per dropped frame) and the periods the
-	// fan-out dropped. Drops are counted per item (a capture period the fan-out
-	// dropped, or one client's frame: an Opus packet or an L16 payload), so the
-	// share of the audio the rate stands for follows the item length: 0.3/s is
-	// about 2% of the audio at 60 ms items (the default capture period), as
-	// 1.0/s was at 20 ms items, and a smaller share at shorter items.
+	// dropsPerSecond is the drop rate above which a device raises a drops
+	// condition. It applies to each of the device's two counters on its own: the
+	// capture periods the fan-out dropped, and the frames dropped at a client's
+	// queue (counted once per client per dropped frame), each over every stream.
+	// Drops are counted per item (a capture period, or one client's frame: an
+	// Opus packet or an L16 payload), so the share of the audio the rate stands
+	// for follows the item length: 0.3/s is about 2% of the audio at 60 ms items
+	// (the default capture period), as 1.0/s was at 20 ms items, and a smaller
+	// share at shorter items.
 	dropsPerSecond = 0.3
 
 	// Capture overruns are sporadic events rather than a steady rate, so their
@@ -74,7 +75,12 @@ const (
 	hostVoltKey = "system:volt"
 )
 
-func streamDropsKey(name string) string { return "stream:" + name + ":drops" }
+// stageDropsKey and clientDropsKey name a device's two drops conditions: the
+// periods lost in front of a stream's stage, and the frames lost at a client's
+// queue.
+func stageDropsKey(name string) string { return "stream:" + name + ":stage-drops" }
+
+func clientDropsKey(name string) string { return "stream:" + name + ":drops" }
 
 func deviceOverrunsKey(name string) string { return "device:" + name + ":overruns" }
 
@@ -115,10 +121,14 @@ type HostReader interface {
 type DeviceCounters struct {
 	Name string
 	Gen  uint64
-	// Dropped counts the audio frames the device's streams dropped because a
-	// client or encoder was not keeping up (a client's drop counts once per client
-	// per dropped frame; the fan-out's counts once per period).
-	Dropped uint64
+	// StageDropped counts the capture periods the device's streams dropped
+	// before their encoder or packetizer, which was not keeping up.
+	StageDropped uint64
+	// ClientDropped counts the frames the device's streams dropped at a full
+	// client queue, once per client per frame. The two are separate counts, not
+	// a total and a part of it: read at different moments, a part could pass its
+	// total.
+	ClientDropped uint64
 	// Overruns counts the capture overruns (ALSA xruns, which include a
 	// recovered system suspend) the device's capture recovered from; each one
 	// lost audio before any stream saw it. A file source counts something
@@ -151,17 +161,33 @@ func newHostCond(key string, enterAfter, clearAfter time.Duration) *hostCond {
 	return &hostCond{key: key, h: notify.NewHysteresis(enterAfter, clearAfter), clearAfter: clearAfter}
 }
 
-// counterState is one device's counter-condition state: the dropped-frame rate
-// and the capture-overrun window. gen is the identity of the runtime prev and
-// ovPrev belong to, so a restart (a new gen) rebaselines instead of diffing two
-// runtimes' counters.
+// dropCond is one of a device's two drops conditions: its key and texts, its
+// hysteresis, and the last count seen of the counter it watches.
+type dropCond struct {
+	key     string
+	onset   func(name string, rate float64) notify.Notification
+	cleared func(name string) notify.Notification
+	h       *notify.Hysteresis
+	prev    uint64
+}
+
+func newDropCond(key string, count uint64, onset func(string, float64) notify.Notification, cleared func(string) notify.Notification) dropCond {
+	return dropCond{key: key, onset: onset, cleared: cleared, h: notify.NewHysteresis(dropsEnterAfter, dropsClearAfter), prev: count}
+}
+
+// counterState is one device's counter-condition state: the two drop rates
+// and the capture-overrun window. gen is the identity of the runtime the last
+// counts seen belong to, so a restart (a new gen) rebaselines instead of
+// diffing two runtimes' counters.
 type counterState struct {
-	h      *notify.Hysteresis
-	prev   uint64
-	prevAt time.Time
-	gen    uint64
-	missed int
-	seen   bool
+	// stage and client watch DeviceCounters.StageDropped and ClientDropped. Each
+	// has its own condition, so the cause an active alert names stays true when
+	// drops move from one place to the other. prevAt is when both were last read.
+	stage, client dropCond
+	prevAt        time.Time
+	gen           uint64
+	missed        int
+	seen          bool
 
 	// ovPrev is the last overrun count seen; ov counts the overruns since then
 	// into the sliding window and holds whether the condition is raised.
@@ -525,8 +551,9 @@ func (h *Host) evaluateCounters(now time.Time) {
 			// total may repeat overruns already logged, which the wording does not
 			// present as new.
 			st = &counterState{
-				h:    notify.NewHysteresis(dropsEnterAfter, dropsClearAfter),
-				prev: d.Dropped, prevAt: now, gen: d.Gen, seen: true,
+				stage:  newDropCond(stageDropsKey(d.Name), d.StageDropped, stageDropsOnset, stageDropsClear),
+				client: newDropCond(clientDropsKey(d.Name), d.ClientDropped, clientDropsOnset, clientDropsClear),
+				prevAt: now, gen: d.Gen, seen: true,
 				ovPrev: d.Overruns,
 				ov:     notify.NewFlap(overrunOnsetCount-1, overrunWindow, overrunClearAfter),
 				file:   d.File,
@@ -549,9 +576,9 @@ func (h *Host) evaluateCounters(now time.Time) {
 		// new gen here is essential: without it a restarted device would read as
 		// restarted on every later poll, so its drops would rebaseline forever and
 		// never fire, and its overruns would be recounted every poll and never clear.
-		restarted := d.Gen != st.gen || d.Dropped < st.prev || d.Overruns < st.ovPrev
+		restarted := d.Gen != st.gen || d.StageDropped < st.stage.prev || d.ClientDropped < st.client.prev || d.Overruns < st.ovPrev
 		st.gen = d.Gen
-		h.observeDrops(st, now, d.Name, d.Dropped, restarted)
+		h.observeDrops(st, now, &d, restarted)
 		h.observeOverruns(st, now, d.Name, d.Overruns, restarted)
 	}
 	for name, st := range h.devs {
@@ -566,8 +593,10 @@ func (h *Host) evaluateCounters(now time.Time) {
 			// resolve ("device stopped"), never with a clear claiming it recovered.
 			// A pending overrun window is kept: it counts overruns by wall-clock time,
 			// so the gap cannot stretch it the way it would stretch a drops run.
-			if !st.h.Active() {
-				st.h.Reset()
+			for _, c := range [...]*dropCond{&st.stage, &st.client} {
+				if !c.h.Active() {
+					c.h.Reset()
+				}
 			}
 			continue
 		}
@@ -576,36 +605,39 @@ func (h *Host) evaluateCounters(now time.Time) {
 	}
 }
 
-// observeDrops turns one device's cumulative dropped-frame counter into a rate
-// over the poll interval and drives its condition. The onset needs the rate
-// over dropsPerSecond; once active, any drop at all holds the condition, so it
+// observeDrops drives one device's two drops conditions from its cumulative
+// counters.
+func (h *Host) observeDrops(st *counterState, now time.Time, d *DeviceCounters, restarted bool) {
+	elapsed := now.Sub(st.prevAt).Seconds()
+	st.prevAt = now
+	h.observeDropCond(&st.stage, now, elapsed, d.Name, d.StageDropped, restarted)
+	h.observeDropCond(&st.client, now, elapsed, d.Name, d.ClientDropped, restarted)
+}
+
+// observeDropCond turns one cumulative drop counter into a rate over the
+// elapsed seconds and drives its condition. The onset needs the rate over
+// dropsPerSecond; once active, any drop at all holds the condition, so it
 // clears only after dropsClearAfter with no drops.
-func (h *Host) observeDrops(st *counterState, now time.Time, name string, dropped uint64, restarted bool) {
-	if restarted {
+func (h *Host) observeDropCond(c *dropCond, now time.Time, elapsed float64, name string, total uint64, restarted bool) {
+	prev := c.prev
+	c.prev = total
+	var rate float64
+	over := false
+	switch {
+	case restarted:
 		// Rebaseline, then observe no drops for this poll: a fresh runtime has no
 		// evidence of drops yet, so an active condition's clear run keeps advancing
 		// and a pending onset run is abandoned, instead of skipping the observation
 		// and letting a run survive the restart.
-		st.prev, st.prevAt = dropped, now
-		h.transition(st.h.Observe(now, false), streamDropsKey(name),
-			func() notify.Notification { return dropsOnset(name, 0) },
-			func() notify.Notification { return dropsClearFor(name) })
+	case elapsed <= 0:
 		return
+	default:
+		rate = float64(total-prev) / elapsed
+		over = rate > dropsPerSecond || (c.h.Active() && rate > 0)
 	}
-	delta := dropped - st.prev
-	elapsed := now.Sub(st.prevAt).Seconds()
-	st.prev, st.prevAt = dropped, now
-	if elapsed <= 0 {
-		return
-	}
-	rate := float64(delta) / elapsed
-	over := rate > dropsPerSecond
-	if st.h.Active() {
-		over = delta > 0
-	}
-	h.transition(st.h.Observe(now, over), streamDropsKey(name),
-		func() notify.Notification { return dropsOnset(name, rate) },
-		func() notify.Notification { return dropsClearFor(name) })
+	h.transition(c.h.Observe(now, over), c.key,
+		func() notify.Notification { return c.onset(name, rate) },
+		func() notify.Notification { return c.cleared(name) })
 }
 
 // observeOverruns feeds one device's new capture overruns to its flap detector
@@ -704,8 +736,10 @@ func (h *Host) flushOverruns(reason string) {
 // teardown both the presence grace and resolveAll run, so a new per-device
 // condition is ended in one place.
 func (h *Host) endDevice(st *counterState, name, reason string) {
-	if st.h.Active() {
-		h.pub.Resolve(streamDropsKey(name), reason)
+	for _, c := range [...]*dropCond{&st.stage, &st.client} {
+		if c.h.Active() {
+			h.pub.Resolve(c.key, reason)
+		}
 	}
 	h.endOverruns(st, name, reason)
 	if st.ov.Active() {
@@ -751,22 +785,26 @@ func voltOnset() notify.Notification {
 	return hostOnset(hostVoltKey, "Undervoltage", "Undervoltage detected: check the power supply", notify.SeverityError)
 }
 
-func dropsOnset(name string, rate float64) notify.Notification {
-	return notify.Notification{
-		Severity: notify.SeverityWarning,
-		Category: notify.CategoryStream,
-		Key:      streamDropsKey(name),
-		Source:   name,
-		Title:    "Client not keeping up",
-		Message:  fmt.Sprintf("Client not keeping up: %s is dropping %.1f frames/s", name, rate),
-	}
+func dropsOnset(key, name, title, msg string) notify.Notification {
+	return notify.Notification{Severity: notify.SeverityWarning, Category: notify.CategoryStream, Key: key, Source: name, Title: title, Message: msg}
 }
 
-// dropsClearFor builds the clear body for a device's dropped-frame condition,
-// shared by the counter-restart and normal-rate paths in observeDrops. It is
-// symmetric with dropsOnset.
-func dropsClearFor(name string) notify.Notification {
-	return conditionClear("Client keeping up", name+" is no longer dropping frames")
+func stageDropsOnset(name string, rate float64) notify.Notification {
+	return dropsOnset(stageDropsKey(name), name, "Audio processing falling behind",
+		fmt.Sprintf("%s is dropping %.1f capture periods/s before they are encoded or sent: the host is too busy to process the audio in time", name, rate))
+}
+
+func stageDropsClear(name string) notify.Notification {
+	return conditionClear("Audio processing keeping up", name+" is no longer dropping capture periods")
+}
+
+func clientDropsOnset(name string, rate float64) notify.Notification {
+	return dropsOnset(clientDropsKey(name), name, "Frames dropped for a client",
+		fmt.Sprintf("%s is dropping %.1f frames/s because a client's queue is full: the client or its network is too slow, or the host is too busy", name, rate))
+}
+
+func clientDropsClear(name string) notify.Notification {
+	return conditionClear("Frame drops for a client stopped", name+" is no longer dropping frames for a client")
 }
 
 // overrunCost is what an overrun log line says the overruns cost. A capture

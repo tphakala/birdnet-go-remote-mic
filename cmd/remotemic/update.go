@@ -65,11 +65,42 @@ func newUpdateManager(ctx context.Context, dir string, center notify.Publisher) 
 // of the service binary, so a test can stand in for a service install without
 // one on the host.
 var (
-	runningExe        = os.Executable
-	installedBinPaths = service.InstalledBinPaths
-	installedStateDir = service.InstalledUpdaterStateDir
-	rootOnlyFile      = update.CheckRootOnlyFile
+	runningExe           = os.Executable
+	installedBinPaths    = service.InstalledBinPaths
+	installedStateDir    = service.InstalledUpdaterStateDir
+	rootOnlyFile         = update.CheckRootOnlyFile
+	outdatedUnitSettings = service.OutdatedUnitSettings
 )
+
+// applianceSource is the Source of a notification about the appliance itself
+// rather than one of its devices.
+const applianceSource = "appliance"
+
+// outdatedUnitKey is the notification condition for an outdated service unit.
+const outdatedUnitKey = "system:unit"
+
+// noteOutdatedUnit logs and raises a notice when the installed unit this run
+// started from lacks a setting the current one has, since no update rewrites
+// it. It is called once per start and nothing clears it: this run keeps the
+// old unit's settings until the restart the notice asks for.
+func noteOutdatedUnit(pub notify.Publisher, updateDir string) {
+	missing := outdatedUnitSettings()
+	if len(missing) == 0 {
+		return
+	}
+	inst := detectInstall(updateDir, func(string, ...any) {}) // only its advice is wanted here
+	msg := fmt.Sprintf("run started from a %s that an earlier release wrote and that lacks %s; an update does not change the installed unit. To write the current one, %s, and %s.",
+		service.DefaultUnitName, strings.Join(missing, ", "), inst.RerunInstall(), update.RestartService)
+	log.Printf("service: this %s", msg)
+	pub.Onset(notify.Notification{
+		Severity: notify.SeverityInfo,
+		Category: notify.CategorySystem,
+		Key:      outdatedUnitKey,
+		Source:   applianceSource,
+		Title:    "The service unit is from an older release",
+		Message:  "This " + msg,
+	})
+}
 
 // installDetector reads the installation for the update manager, which asks
 // again on a status read and on every press of Update (update.Config.Detect),

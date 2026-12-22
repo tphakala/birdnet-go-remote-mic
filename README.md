@@ -294,6 +294,11 @@ CPUWeight=1000
 
 Then run `sudo systemctl daemon-reload` and `sudo systemctl restart remote-mic`.
 
+When it runs from a unit an earlier release wrote that lacks a setting like
+this one, the appliance says so at startup, in the notification bell and the
+journal, with the command that fixes it; it cannot tell for a unit edited by
+hand or one whose `ExecStart=` a drop-in replaces.
+
 ### Zero-config first start
 
 With no config file, the appliance boots with defaults and no devices, so the

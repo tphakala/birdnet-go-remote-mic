@@ -303,7 +303,7 @@ func checkQueueDepths(t *testing.T, rt *deviceRuntime, extra uint64, wantSub int
 	if err := rt.fanout.Run(); err != nil {
 		t.Fatalf("fan-out Run: %v", err)
 	}
-	if got := rt.streams[0].dropped.Load(); got != extra {
+	if got := rt.streams[0].stageDropped.Load(); got != extra {
 		t.Errorf("fan-out dropped %d periods, want %d", got, extra)
 	}
 	for i := range wantSub {
@@ -316,11 +316,33 @@ func checkQueueDepths(t *testing.T, rt *deviceRuntime, extra uint64, wantSub int
 	}
 }
 
+// openQueueDevice opens a device with one stream, which selects the first sel
+// of ch channels, over a capture that was granted g and delivers n silent
+// periods.
+func openQueueDevice(t *testing.T, mode config.Mode, rate, ch, sel int, g audio.Geometry, n int) *deviceRuntime {
+	t.Helper()
+	periods := slices.Repeat([][]byte{make([]byte, g.PeriodFrames*ch*2)}, n)
+	t.Cleanup(swapOpenCaptureAt(func(*config.Device, int, audio.Geometry) (audio.Source, capture.Format, error) {
+		return &grantingCapture{audio.NewFakeSource(rate, ch, periods), g}, capture.FormatS16LE, nil
+	}))
+	chans := make([]int, sel)
+	for i := range chans {
+		chans[i] = i + 1
+	}
+	dev := &config.Device{Name: "q", Device: devMissing, Rate: rate, Format: testFmtS16,
+		Streams: []config.Stream{{Path: "/q", Mode: mode, Channels: chans}}}
+	rt, err := openDevice(dev, ch, audio.Geometry{}, levels.NewHub())
+	if err != nil {
+		t.Fatalf("openDevice: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.fanout.Close() })
+	return rt
+}
+
 // TestBuildRuntimeSizesQueues pins that the fan-out queue holds 8 s of audio,
 // or the ring the driver granted where 8 MiB is less than that ring, and each
 // stream's subscriber queue the frames its stage makes from a full fan-out
-// queue. The exception is a PCM queue, capped at 8 MiB of payload, which holds
-// only that much of a larger backlog.
+// queue.
 func TestBuildRuntimeSizesQueues(t *testing.T) {
 	const extra = 5
 	cases := []struct {
@@ -340,28 +362,78 @@ func TestBuildRuntimeSizesQueues(t *testing.T) {
 		// 20 ms periods: 8 MiB holds 68 of them, counted on the eight channels
 		// opened. Counted on the one selected it would be 400.
 		{"384 kHz pcm mono of 8 ch", 384000, 8, 1, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 68, 68},
-		// 60 ms periods and a 2 s ring: 34 periods of 6 batches would be 204
-		// frames of 61440 bytes, so the queue is capped at 8 MiB, 136 frames.
-		{"384 kHz pcm 8 ch, capped at 8 MiB", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 23040, Periods: 33, BufferFrames: 760320}, 34, 136},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			periods := slices.Repeat([][]byte{make([]byte, tc.granted.PeriodFrames*tc.ch*2)}, tc.wantFanout+extra)
-			defer swapOpenCaptureAt(func(*config.Device, int, audio.Geometry) (audio.Source, capture.Format, error) {
-				return &grantingCapture{audio.NewFakeSource(tc.rate, tc.ch, periods), tc.granted}, capture.FormatS16LE, nil
-			})()
-			chans := make([]int, tc.sel)
-			for i := range chans {
-				chans[i] = i + 1
-			}
-			dev := &config.Device{Name: "q", Device: devMissing, Rate: tc.rate, Format: testFmtS16,
-				Streams: []config.Stream{{Path: "/q", Mode: tc.mode, Channels: chans}}}
-			rt, err := openDevice(dev, tc.ch, audio.Geometry{}, levels.NewHub())
-			if err != nil {
-				t.Fatalf("openDevice: %v", err)
-			}
-			defer func() { _ = rt.fanout.Close() }()
+			rt := openQueueDevice(t, tc.mode, tc.rate, tc.ch, tc.sel, tc.granted, tc.wantFanout+extra)
 			checkQueueDepths(t, rt, extra, tc.wantSub)
+		})
+	}
+}
+
+// TestClientQueueTakesAFullBacklog pins that a client which reads nothing
+// while the stage works off a full fan-out queue loses no frame, whatever way
+// the stage splits the periods, and that its queue holds no more payload than
+// that queue or 8 MiB.
+func TestClientQueueTakesAFullBacklog(t *testing.T) {
+	cases := []struct {
+		name     string
+		rate, ch int
+		granted  audio.Geometry
+		periods  int // the fan-out queue's depth at this geometry
+		batches  int // the most 61440-byte frames, the largest PCM batch, a client holds
+	}{
+		// Each period makes a full batch and a short one: counted at the batch
+		// size, the frames would pass 8 MiB.
+		{"uneven split", 384000, 2, audio.Geometry{PeriodFrames: 23040, Periods: 17, BufferFrames: 391680}, 91, 136},
+		// The 2 s ring makes the fan-out queue itself larger than 8 MiB.
+		{"fan-out queue above 8 MiB", 384000, 8, audio.Geometry{PeriodFrames: 23040, Periods: 33, BufferFrames: 760320}, 34, 204},
+		// One frame per 10 ms period, so the queue needs as many slots as the
+		// fan-out's.
+		{"short periods", 48000, 1, audio.Geometry{PeriodFrames: 480, Periods: 100, BufferFrames: 48000}, 800, 136},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := openQueueDevice(t, config.ModePCM, tc.rate, tc.ch, tc.ch, tc.granted, tc.periods)
+			sr := rt.streams[0]
+			sub, err := sr.frames.Subscribe()
+			if err != nil {
+				t.Fatalf("Subscribe: %v", err)
+			}
+			defer sub.Close()
+			if err := rt.fanout.Run(); err != nil {
+				t.Fatalf("fan-out Run: %v", err)
+			}
+			if got := sr.stageDropped.Load(); got != 0 {
+				t.Fatalf("fan-out dropped %d of %d periods, want 0", got, tc.periods)
+			}
+			frames, drops := 0, 0
+			if err := sr.stage.Run(sr.src, sr.frames.Session, func(f pipeline.Frame) error {
+				frames++
+				drops += sr.frames.Push(f)
+				return nil
+			}); err != nil {
+				t.Fatalf("stage Run: %v", err)
+			}
+			if frames < tc.periods || drops != 0 {
+				t.Errorf("client queue dropped %d of %d frames, want 0 of at least %d", drops, frames, tc.periods)
+			}
+
+			// A fresh client, which reads nothing either.
+			sub.Close()
+			full, err := sr.frames.Subscribe()
+			if err != nil {
+				t.Fatalf("Subscribe: %v", err)
+			}
+			defer full.Close()
+			batch := pipeline.Frame{Payload: make([]byte, 61440), Duration: 1}
+			held := 0
+			for held <= tc.batches && sr.frames.Push(batch) == 0 {
+				held++
+			}
+			if held != tc.batches {
+				t.Errorf("client queue holds %d full batches (counting stops one past the limit), want %d", held, tc.batches)
+			}
 		})
 	}
 }
