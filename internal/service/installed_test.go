@@ -257,7 +257,8 @@ func TestInstalledSpec(t *testing.T) {
 		{name: "no unit"},
 		{name: "default install", files: map[string]string{unit: mustRender(t, 0, ServiceSpec{})}, want: ServiceSpec{}.withDefaults()},
 		{name: "custom install", files: map[string]string{unit: mustRender(t, 0, custom)}, want: custom},
-		{name: "v0.1.0 template", files: map[string]string{unit: mustRender(t, 1, custom)}, want: custom},
+		{name: "v0.3.0 template", files: map[string]string{unit: mustRender(t, 1, custom)}, want: custom},
+		{name: "v0.1.0 template", files: map[string]string{unit: mustRender(t, 2, custom)}, want: custom},
 		{name: "drop-ins do not count", files: map[string]string{
 			unit: mustRender(t, 0, custom),
 			"/etc/systemd/system/remote-mic.service.d/x.conf": "[Service]\nEnvironment=REMOTEMIC_CONFIG=/b.yaml\n",
@@ -303,7 +304,7 @@ func TestInstalledConfig(t *testing.T) {
 		wantPath, wantUser string
 	}{
 		{"rendered unit", map[string]string{unit: r}, srvCfg, userMic},
-		{"v0.1.0 unit", map[string]string{unit: mustRender(t, 1, ServiceSpec{ConfigPath: srvCfg, User: userMic})}, srvCfg, userMic},
+		{"v0.1.0 unit", map[string]string{unit: mustRender(t, 2, ServiceSpec{ConfigPath: srvCfg, User: userMic})}, srvCfg, userMic},
 		{"plain override", map[string]string{unit: r, etcD + "x.conf": drop(set("/etc/rm2/c.yaml"))}, "/etc/rm2/c.yaml", userMic},
 		{"several assignments and a tab", map[string]string{unit: r, etcD + "x.conf": drop("Environment=A=1\tREMOTEMIC_CONFIG=/b.yaml B=2")}, bYAML, userMic},
 		{"look-alike names are not the variable", map[string]string{unit: r, etcD + "x.conf": drop("Environment=REMOTEMIC_CONFIG_X=/x FOO=REMOTEMIC_CONFIG=/y")}, srvCfg, userMic},
@@ -544,7 +545,8 @@ func TestValidateRejectsUnplainAndHiddenPaths(t *testing.T) {
 func TestReleasedUnitTemplates(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		"d1144c60096d39e0483646cfc9c738bfb7cf529639ff0d661b6dab5e4de6f535", // current (v0.3.0)
+		"3eeb24d1a586cf1cafa789a0d429f60f461c770ef0a016728bb79cb587b39553", // current
+		"d1144c60096d39e0483646cfc9c738bfb7cf529639ff0d661b6dab5e4de6f535", // v0.3.0 to v0.5.0
 		"caf62128459cc56043490f772cf999d770b198aee1069c4f4819b671ec904089", // v0.1.0 and v0.2.0
 	}
 	texts := releasedUnitTexts

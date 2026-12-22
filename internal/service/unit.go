@@ -25,8 +25,44 @@ import (
 // the config dir and state dir listed in ReadWritePaths. Device and
 // address-family restriction is deliberately left out: it can silently break
 // ALSA capture or mDNS interface enumeration and needs validation on real
-// hardware first.
+// hardware first. CPUWeight=1000 (the default is 100) gives the appliance its
+// CPU share before other system services, since the encoder drops audio when it
+// is kept short on a single core board; it ranks system services against each
+// other only (a login session competes with all of them as one group), and a
+// system without the cpu controller ignores it.
 const unitTemplate = `[Unit]
+Description=BirdNET-Go remote microphone appliance
+Documentation=https://github.com/tphakala/birdnet-go-remote-mic
+After=network-online.target sound.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{.User}}
+Group={{.Group}}
+SupplementaryGroups=audio
+Environment=` + ConfigEnv + `={{.ConfigPath}}
+ExecStartPre=-{{.BinPath}} serve --check --cert-dir={{.StateDir}}
+ExecStart={{.BinPath}} serve --cert-dir={{.StateDir}}
+# Restart on any exit, including the clean exit a UI-initiated or self-update
+# restart makes; on-failure would leave the appliance stopped after one.
+Restart=always
+RestartSec=5
+CPUWeight=1000
+WorkingDirectory={{.StateDir}}
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{.ConfigDir}} {{.StateDir}}
+
+[Install]
+WantedBy=multi-user.target
+`
+
+// unitTemplateV030 is the appliance unit v0.3.0 to v0.5.0 installed (see
+// unitTemplateV010).
+const unitTemplateV030 = `[Unit]
 Description=BirdNET-Go remote microphone appliance
 Documentation=https://github.com/tphakala/birdnet-go-remote-mic
 After=network-online.target sound.target remote-fs.target
@@ -90,7 +126,7 @@ WantedBy=multi-user.target
 
 // releasedUnitTexts holds every appliance unit template a release has
 // installed, the current one first.
-var releasedUnitTexts = []string{unitTemplate, unitTemplateV010}
+var releasedUnitTexts = []string{unitTemplate, unitTemplateV030, unitTemplateV010}
 
 // hiddenDirs lists the directories the released units hide from the service,
 // by the setting that hides them (systemd.exec(5)). It is the union over
