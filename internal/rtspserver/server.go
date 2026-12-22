@@ -7,6 +7,7 @@ package rtspserver
 import (
 	"context"
 	"errors"
+	"log"
 	"net"
 	"sync"
 	"syscall"
@@ -191,9 +192,7 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 		if !transientAcceptError(err) {
 			return err
 		}
-		if s.cfg.Listener != nil {
-			s.cfg.Listener.AcceptFailed(err)
-		}
+		s.acceptFailed(err)
 		delay = min(max(2*delay, acceptRetryMin), acceptRetryMax)
 		select {
 		case <-ctx.Done():
@@ -201,6 +200,20 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 		case <-time.After(delay):
 		}
 	}
+}
+
+// acceptFailed reports a transient Accept error to the listener, if any. It
+// recovers a panic there, which would otherwise end every stream.
+func (s *Server) acceptFailed(err error) {
+	if s.cfg.Listener == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("rtsp: reporting a failed accept panicked: %v", r)
+		}
+	}()
+	s.cfg.Listener.AcceptFailed(err)
 }
 
 // transientAcceptError reports whether Accept failed because the process or the

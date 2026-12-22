@@ -130,6 +130,28 @@ func TestListenAndServeReturnsNilWhenCancelled(t *testing.T) {
 	}
 }
 
+// panickingListener is a Listener that panics when an accept fails.
+type panickingListener struct{ recordingListener }
+
+func (*panickingListener) AcceptFailed(error) { panic("listener bug") }
+
+// TestServeSurvivesPanickingListener pins that a panic in AcceptFailed does not
+// stop the retries.
+func TestServeSurvivesPanickingListener(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ln := &scriptedListener{closed: make(chan struct{}), script: []error{acceptError(syscall.EMFILE), acceptError(syscall.EMFILE)}}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if err := New(Config{Listener: &panickingListener{}}).serve(ctx, ln); err != nil {
+			t.Errorf("serve: got %v, want nil", err)
+		}
+		if got := len(ln.calls); got != 3 {
+			t.Errorf("got %d accepts, want 3 (two failures and the wait for a client)", got)
+		}
+	})
+}
+
 // TestServeReturnsPermanentAcceptError pins that an error that is not transient
 // still ends the server, so systemd restarts the appliance, and that it leaves
 // the listener closed.
