@@ -32,8 +32,8 @@ const (
 type complexitySwitch struct {
 	enc     opusEncoder
 	name    string // the stream, for the log
-	current int    // the complexity last asked for
-	lowered int    // how often it asked for the lower one
+	current int    // the encoder's complexity
+	lowered int    // how often it was lowered
 	// logAt is when a switch down was last logged. logged reports whether the
 	// latest one was, so the switch back is logged with it or not at all.
 	logAt  time.Time
@@ -54,13 +54,12 @@ func (c *complexitySwitch) follow(behind time.Duration, newSession bool) {
 	if want == c.current {
 		return
 	}
-	// Noted even if the encoder refuses it: the stream goes on at the complexity
-	// it had, and the refusal is not repeated every period.
-	c.current = want
-	if err := c.enc.SetComplexity(want); err != nil {
-		log.Printf("%s: cannot change the Opus complexity to %d: %v", c.name, want, err)
+	// go-opus takes any complexity from 1 to 10. If it refused one, a later period
+	// would ask again.
+	if c.enc.SetComplexity(want) != nil {
 		return
 	}
+	c.current = want
 	behind = behind.Round(100 * time.Millisecond)
 	if want == opusComplexityBehind {
 		c.lowered++

@@ -22,7 +22,7 @@ type countingEncoder struct {
 	complexity     int   // in effect now
 	encodedAt      []int // the complexity each Encode ran at
 	asked          []int // every SetComplexity call
-	refuse         error // if set, SetComplexity returns it and changes nothing
+	refuse         []int // the SetComplexity calls to refuse, counted from 1
 }
 
 func (c *countingEncoder) Encode(pcm []int16, buf []byte) (int, error) {
@@ -38,8 +38,8 @@ func (c *countingEncoder) Reset() {
 
 func (c *countingEncoder) SetComplexity(complexity int) error {
 	c.asked = append(c.asked, complexity)
-	if c.refuse != nil {
-		return c.refuse
+	if slices.Contains(c.refuse, len(c.asked)) {
+		return errors.New("refused")
 	}
 	c.complexity = complexity
 	return c.inner.SetComplexity(complexity)
@@ -156,7 +156,7 @@ func TestOpusStageComplexityFollowsLag(t *testing.T) {
 		name      string
 		behind    []time.Duration
 		sessions  []uint64 // of each period
-		refuse    error
+		refuse    []int    // see countingEncoder
 		encodedAt []int
 		asked     []int
 	}{
@@ -172,9 +172,12 @@ func TestOpusStageComplexityFollowsLag(t *testing.T) {
 		{"a new session that is behind itself does not go through 10",
 			[]time.Duration{5000 * ms, 5000 * ms}, []uint64{1, 2}, nil,
 			[]int{4, 4}, []int{4}},
-		{"a refused change is not repeated and the stream goes on",
-			[]time.Duration{5000 * ms, 5000 * ms, 0, 0}, []uint64{1, 1, 1, 1}, errors.New("refused"),
-			[]int{10, 10, 10, 10}, []int{4, 10}},
+		{"a refused switch down is asked again and the stream goes on",
+			[]time.Duration{5000 * ms, 5000 * ms, 5000 * ms}, []uint64{1, 1, 1}, []int{1},
+			[]int{10, 4, 4}, []int{4, 4}},
+		{"a refused return to 10 is asked again",
+			[]time.Duration{5000 * ms, 0, 0}, []uint64{1, 1, 2}, []int{2},
+			[]int{4, 4, 10}, []int{4, 10, 10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
