@@ -111,7 +111,7 @@ func TestNewFeedDepthClamps(t *testing.T) {
 		{5000, maxSubQueueDepth},
 	}
 	for _, tc := range cases {
-		f := NewFeedDepth(tc.depth)
+		f := NewFeedDepth(tc.depth, 0)
 		mustSubscribe(t, f) // never read
 		for i := range tc.want {
 			if got := f.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); got != 0 {
@@ -120,6 +120,67 @@ func TestNewFeedDepthClamps(t *testing.T) {
 		}
 		if got := f.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); got != 1 {
 			t.Errorf("NewFeedDepth(%d): Push %d dropped %d, want 1 (the queue holds %d)", tc.depth, tc.want, got, tc.want)
+		}
+	}
+	if got := NewFeedDepth(0, 1<<40).maxBytes; got != 16<<20 {
+		t.Errorf("payload budget for a huge backlog = %d, want 16 MiB", got)
+	}
+}
+
+// TestFeedBoundsQueuedPayload pins the payload budget: a client that reads
+// nothing holds at most 8 MiB, each frame it takes makes room for one more, and
+// while it stays full a client that keeps up beside it loses nothing.
+func TestFeedBoundsQueuedPayload(t *testing.T) {
+	t.Parallel()
+	const fit = 136 // 61440-byte frames, the largest PCM batch, in 8 MiB
+	fr := pipeline.Frame{Payload: make([]byte, 61440), Duration: 1}
+
+	f := NewFeedDepth(maxSubQueueDepth, 0)
+	slow := mustSubscribe(t, f)
+	for i := range fit {
+		if got := f.Push(fr); got != 0 {
+			t.Fatalf("Push %d dropped %d, want the budget to hold %d frames", i, got, fit)
+		}
+	}
+	if got := f.Push(fr); got != 1 {
+		t.Errorf("Push beyond the budget dropped %d, want 1", got)
+	}
+	nextPayload(t, slow)
+	if got := f.Push(fr); got != 0 {
+		t.Errorf("Push after one frame was read dropped %d, want 0", got)
+	}
+
+	reader := mustSubscribe(t, f)
+	for i := range 3 * fit {
+		if got := f.Push(fr); got != 1 {
+			t.Fatalf("Push %d beside a full client dropped %d, want only that client's 1", i, got)
+		}
+		nextPayload(t, reader)
+	}
+}
+
+// TestFeedRefusedFrameUsesNoBudget pins that a frame refused for want of a slot
+// costs no payload budget, which nothing would ever give back.
+func TestFeedRefusedFrameUsesNoBudget(t *testing.T) {
+	t.Parallel()
+	small := pipeline.Frame{Payload: []byte{1}, Duration: 1}
+	large := pipeline.Frame{Payload: make([]byte, 61440), Duration: 1}
+	f := NewFeed()
+	s := mustSubscribe(t, f)
+	for range subQueueDepth {
+		f.Push(small)
+	}
+	for i := range 200 { // more than the budget holds
+		if got := f.Push(large); got != 1 {
+			t.Fatalf("Push %d to a queue with no free slot dropped %d, want 1", i, got)
+		}
+	}
+	for range subQueueDepth {
+		nextPayload(t, s)
+	}
+	for i := range subQueueDepth {
+		if got := f.Push(large); got != 0 {
+			t.Fatalf("Push %d after the queue was read dropped %d, want 0", i, got)
 		}
 	}
 }

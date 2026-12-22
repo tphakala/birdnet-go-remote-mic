@@ -334,11 +334,11 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 	rate, channels := base.Negotiated()
 	granted, _ := audio.NegotiatedGeometry(base)
 	// The fan-out queue holds about 8 s of audio (audio.FanoutDepth), and each
-	// subscriber the frames its stage makes from a full fan-out queue, a PCM
-	// queue up to 8 MiB of payload counted at the stage's largest frame
-	// (pipeline.SubscriberDepth). So a stage that falls behind and catches up, or
-	// a capture that delivers a backlog at once after a stall, loses nothing
-	// while the backlog fits both queues. Only a file source reports no geometry;
+	// subscriber everything its stage makes from a full fan-out queue, counted
+	// in frames (pipeline.BurstFrames) and in payload bytes. So a stage that
+	// falls behind and catches up, or a capture that delivers a backlog at once
+	// after a stall, loses nothing while the backlog fits the fan-out queue and
+	// the client's was empty. Only a file source reports no geometry;
 	// its period is filled in for the sizing alone, so the runtime still reports
 	// none.
 	sizing := granted
@@ -360,7 +360,10 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 			_ = base.Close()
 			return nil, fmt.Errorf("build sdp for %s: %w", s.Path, serr)
 		}
-		frames := rtspserver.NewFeedDepth(pipeline.SubscriberDepth(&s, rate, selCount, sizing.PeriodFrames, fanDepth))
+		// A full fan-out queue, in frames and in bytes of this stream's channels.
+		frames := rtspserver.NewFeedDepth(
+			pipeline.BurstFrames(&s, rate, selCount, sizing.PeriodFrames, fanDepth),
+			int64(fanDepth)*int64(sizing.PeriodFrames)*int64(2*selCount))
 		streams = append(streams, &streamRuntime{
 			stream: s,
 			stage:  stage,
