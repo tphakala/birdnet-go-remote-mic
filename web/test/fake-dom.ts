@@ -52,7 +52,7 @@ export class FakeNode {
   }
 
   contains(other: FakeNode | null): boolean {
-    return other !== null && (other === this || this.inner?.contains(other) === true);
+    return other !== null && (other === this || other === this.inner);
   }
 
   // closest finds nothing: no test puts a node in a select.

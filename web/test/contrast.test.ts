@@ -222,16 +222,15 @@ const PAIRS: Pair[] = [
   { what: "crit badge label", fg: "--signal-crit-text", bg: ["--bg-surface", "--signal-crit-bg"], min: AA },
   { what: "crit label on a raised card", fg: "--signal-crit-text", bg: ["--bg-surface-raised", "--signal-crit-bg"], min: AA },
 
-  // Accent used as text: the highlighted tech tag. The raised card is the worse
-  // of the two grounds.
-  // The login/confirm modal status line is the same pair.
+  // Accent used as text on its own tint: the highlighted tech tag, and a hovered
+  // notification chip, which on an unread Events row sits on the raised ground.
+  // The login/confirm modal status line is the same pair as the tag.
   { what: "accent tag label (and modal status text)", fg: "--accent-cyan-text", bg: ["--bg-surface", "--accent-cyan-bg"], min: AA },
-  { what: "accent tag label on a raised card", fg: "--accent-cyan-text", bg: ["--bg-surface-raised", "--accent-cyan-bg"], min: AA },
+  { what: "accent label on a raised card (hovered chip in an unread Events row)", fg: "--accent-cyan-text", bg: ["--bg-surface-raised", "--accent-cyan-bg"], min: AA },
   { what: "accent label on a card (license disclosure link, update headline, select check mark)", fg: "--accent-cyan-text", bg: ["--bg-surface"], min: AA },
 
   // The ultrasonic (PCM L16) tag, same shape as the accent tag.
   { what: "ultrasonic tag label", fg: "--ultrasonic-text", bg: ["--bg-surface", "--ultrasonic-bg"], min: AA },
-  { what: "ultrasonic tag label on a raised card", fg: "--ultrasonic-text", bg: ["--bg-surface-raised", "--ultrasonic-bg"], min: AA },
 
   // Signal label on a plain card, with no tint under it: the access-token state
   // line, the settings-drift notice and its inline Reload link.

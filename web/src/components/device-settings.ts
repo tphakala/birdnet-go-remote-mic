@@ -1,4 +1,4 @@
-import { button, copyText, h, ICON_COPY, switchControl } from "../lib/ui.ts";
+import { button, copyText, h, ICON_COPY, setFieldError, switchControl } from "../lib/ui.ts";
 import {
   DEVICE_FIELD_LABELS,
   MAX_NAME_LEN,
@@ -93,7 +93,6 @@ export class DeviceSettingsForm {
   // stereo). Picking another bitrate by hand turns it off.
   private bitrateFollows = false;
   private modeEl!: HTMLSelectElement;
-  private bitrateField!: HTMLElement;
   private quietAlertEl!: HTMLInputElement;
   private device: DeviceConfig;
   private hardware: DeviceHardware;
@@ -156,14 +155,10 @@ export class DeviceSettingsForm {
     this.buildIdentity(grid, uid);
 
     // Rate
-    const rateId = `set-${uid}-rate`;
     const rateOpts = this.rateOptions(d.rate);
-    const rate = this.selectField(grid, rateId, DEVICE_FIELD_LABELS.rate, rateOpts, this.pick(rateOpts, String(d.rate)));
-    this.rateEl = rate.select;
-    this.rateErr = this.error(`${rateId}-err`);
-    const rateHint = this.hint(this.rateHint(), `${rateId}-hint`);
-    rate.field.append(this.rateErr, rateHint);
-    this.rateEl.setAttribute("aria-describedby", `${this.rateErr.id} ${rateHint.id}`);
+    this.rateEl = this.select(rateOpts, this.pick(rateOpts, String(d.rate)));
+    this.rateErr = this.error(`set-${uid}-rate-err`);
+    this.labelled(grid, `set-${uid}-rate`, DEVICE_FIELD_LABELS.rate, this.rateEl, this.rateHint(), this.rateErr);
     // Validate on a rate change, so picking a non-48 kHz rate in Opus mode shows
     // the "switch to PCM" guidance at once rather than on save.
     this.rateEl.addEventListener("change", () => {
@@ -246,31 +241,18 @@ export class DeviceSettingsForm {
     // Mode: Opus is offered only when the device can do 48 kHz (Opus is a 48 kHz
     // codec, mono or stereo). On a device that cannot, only PCM L16 is offered and
     // a saved opus mode is coerced to pcm so the form is never in an unsaveable state.
-    const modeId = `set-${uid}-mode`;
-    const mode = this.selectField(grid, modeId, DEVICE_FIELD_LABELS.mode, modeOpts, modeInitial);
-    this.modeEl = mode.select;
+    this.modeEl = this.select(modeOpts, modeInitial);
     const opusOffered = modeOpts.some((o) => o.val === "opus");
     // The saved config asked for Opus but the hardware can no longer satisfy it
-    // (no 48 kHz), so the form opened on PCM. Record it so the operator is
+    // (no 48 kHz), so the form opened on PCM, and on the lowest offered rate if
+    // the saved one is not offered (see pick). Record it so the operator is
     // told rather than seeing the codec change with no explanation.
     if (d.mode === "opus" && !opusOffered) {
       this.loadCoercion = `${d.name} does not support Opus (needs 48 kHz); switched to PCM L16. Save to keep this change.`;
-      // Opus pinned the rate to 48000. If the hardware does not offer 48000 for
-      // PCM either, move the rate control to a supported value so Save does not
-      // persist a rate the device cannot open.
-      const rates = this.hardware.supportedRates;
-      if (rates && rates.length && !rates.includes(d.rate)) {
-        this.rateEl.value = String(rates[0]);
-      }
     }
-    const modeHint = this.hint(
-      opusOffered
-        ? "Opus is 48 kHz (mono or stereo); PCM L16 is raw and supports ultrasonic rates."
-        : "PCM L16 is raw and supports ultrasonic rates. Opus needs 48 kHz, which this device does not support.",
-      `${modeId}-hint`,
-    );
-    mode.field.appendChild(modeHint);
-    this.modeEl.setAttribute("aria-describedby", modeHint.id);
+    this.labelled(grid, `set-${uid}-mode`, DEVICE_FIELD_LABELS.mode, this.modeEl, opusOffered
+      ? "Opus is 48 kHz (mono or stereo); PCM L16 is raw and supports ultrasonic rates."
+      : "PCM L16 is raw and supports ultrasonic rates. Opus needs 48 kHz, which this device does not support.");
 
     // Bitrate
     // An unset bitrate (absent or 0) is the per-channel default, and so is a
@@ -280,21 +262,14 @@ export class DeviceSettingsForm {
     const defaultRate = defaultOpusBitrate(Math.min(2, d.channels.length));
     const saved = d.opus?.bitrate || defaultRate;
     this.bitrateFollows = bitrateFollowsDefault(d.opus?.bitrate, d.channels.length);
-    const bitrateId = `set-${uid}-bitrate`;
-    const bitrate = this.selectField(grid, bitrateId, DEVICE_FIELD_LABELS.bitrate, this.bitrateOptions(saved), this.selectedBitrate(saved));
-    this.bitrateField = bitrate.field;
-    this.bitrateEl = bitrate.select;
+    this.bitrateEl = this.select(this.bitrateOptions(saved), this.selectedBitrate(saved));
+    const bitrateField = this.labelled(grid, `set-${uid}-bitrate`, DEVICE_FIELD_LABELS.bitrate, this.bitrateEl,
+      "Target bitrate for the Opus encoder. Defaults to 128 kbps per channel (128 kbps mono, 256 kbps stereo).");
     this.bitrateEl.addEventListener("change", () => {
       this.bitrateFollows = false;
       this.onDirty();
     });
-    const bitrateHint = this.hint(
-      "Target bitrate for the Opus encoder. Defaults to 128 kbps per channel (128 kbps mono, 256 kbps stereo).",
-      `${bitrateId}-hint`,
-    );
-    this.bitrateField.appendChild(bitrateHint);
-    this.bitrateEl.setAttribute("aria-describedby", bitrateHint.id);
-    this.bitrateField.hidden = modeInitial !== "opus";
+    bitrateField.hidden = modeInitial !== "opus";
 
     // Very-quiet alert opt-out. Defaults on (quietAlert absent means true); turn
     // it off for a device expected to be silent for long stretches (a bat mic by
@@ -325,7 +300,7 @@ export class DeviceSettingsForm {
 
     this.modeEl.addEventListener("change", () => {
       const isOpus = this.modeEl.value === "opus";
-      this.bitrateField.hidden = !isOpus;
+      bitrateField.hidden = !isOpus;
       this.applyChannelMode(this.modeEl.value as StreamMode);
       if (isOpus) {
         this.rateEl.value = "48000";
@@ -412,7 +387,7 @@ export class DeviceSettingsForm {
   public focusFirstInvalid(): void {
     const field = this.element.querySelector<HTMLElement>(".form-field.invalid");
     if (!field) return;
-    field.querySelector<HTMLElement>("input:not(.visually-hidden), select")?.focus();
+    field.querySelector<HTMLElement>("input, select")?.focus();
   }
 
   public validate(): boolean {
@@ -518,48 +493,36 @@ export class DeviceSettingsForm {
     grid.appendChild(h("div", { class: "form-group-title" }, text));
   }
 
-  // selectField appends a field holding a labelled native select that shows
-  // selected. The caller appends the hint, and an error line where the field has
-  // one, and points aria-describedby at them.
-  private selectField(
-    grid: HTMLElement, id: string, labelText: string, options: SelectOption[], selected: string
-  ): { field: HTMLElement; select: HTMLSelectElement } {
-    const select = h("select", { class: "field-input", id }, ...options.map((o) => h("option", { value: o.val }, o.label)));
-    select.value = selected;
+  // labelled appends a field: the control under its label, then its error line,
+  // if it has one, and its hint, which describe it.
+  private labelled(grid: HTMLElement, id: string, labelText: string, control: HTMLElement, hint: string, error?: HTMLElement): HTMLElement {
+    control.id = id;
     const label = this.label(labelText);
     label.setAttribute("for", id);
-    const field = h("div", { class: "form-field" }, label, select);
+    const hintEl = this.hint(hint, `${id}-hint`);
+    control.setAttribute("aria-describedby", error ? `${error.id} ${hintEl.id}` : hintEl.id);
+    const field = h("div", { class: "form-field" }, label, control, error, hintEl);
     grid.appendChild(field);
-    return { field, select };
+    return field;
+  }
+
+  private select(options: SelectOption[], selected: string): HTMLSelectElement {
+    const select = h("select", { class: "field-input" }, ...options.map((o) => h("option", { value: o.val }, o.label)));
+    select.value = selected;
+    return select;
   }
 
   private field(
     grid: HTMLElement, id: string, labelText: string, value: string, type: string, hint: string
   ): { input: HTMLInputElement; error: HTMLElement } {
-    const field = h("div", { class: "form-field" });
-    const l = this.label(labelText);
-    l.setAttribute("for", id);
-    field.appendChild(l);
-    const input = document.createElement("input");
-    input.type = type;
-    input.className = "field-input mono";
-    input.id = id;
+    const input = h("input", { type, class: "field-input mono" });
     input.value = value;
-    const errId = `${id}-err`;
-    const hintId = `${id}-hint`;
-    // Describe the input with both its error and its hint, so a screen reader
-    // reads the guidance with the field (parity with the channel group, whose
-    // comment claims this).
-    input.setAttribute("aria-describedby", `${errId} ${hintId}`);
     input.addEventListener("input", () => {
       this.validate();
       this.onDirty();
     });
-    field.appendChild(input);
-    const error = this.error(errId);
-    field.appendChild(error);
-    field.appendChild(this.hint(hint, hintId));
-    grid.appendChild(field);
+    const error = this.error(`${id}-err`);
+    this.labelled(grid, id, labelText, input, hint, error);
     return { input, error };
   }
 
@@ -604,15 +567,10 @@ export class DeviceSettingsForm {
     return h("span", { class: "field-error", id });
   }
 
-  // mark toggles the field's invalid state: the red border/message via the
-  // .invalid class on the form-field, the specific rule text in the .field-error
-  // element, and aria-invalid on the control (an input, a select, or the channel
-  // group) so a screen reader announces it.
+  // mark shows or clears the error of a control (an input, a select, or the
+  // channel group) through the shared setFieldError, and returns ok.
   private mark(input: HTMLElement, error: HTMLElement, ok: boolean, message: string): boolean {
-    const field = input.closest(".form-field");
-    field?.classList.toggle("invalid", !ok);
-    input.setAttribute("aria-invalid", ok ? "false" : "true");
-    error.textContent = ok ? "" : message;
+    setFieldError(input.closest(".form-field"), input, error, ok ? "" : message);
     return ok;
   }
 

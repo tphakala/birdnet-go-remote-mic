@@ -48,12 +48,10 @@ export class Router extends Emitter<{ route: ViewName }> {
   // closeSelectList closes a select's open list in the view being left, as Back
   // from the keyboard leaves it. The list styled with base-select is a popover:
   // hiding the view only hides it, and it would show again with the view. No
-  // method closes it, but taking its select out of the page does. While such a
-  // list is open, one of its options holds the focus.
+  // method closes it, but taking its select out of the page does. An open list
+  // has the focus, on the select or one of its options.
   private closeSelectList(): void {
-    const active = document.activeElement;
-    if (!(active instanceof HTMLOptionElement)) return;
-    const select = active.closest("select");
+    const select = document.activeElement?.closest("select");
     select?.replaceWith(select);
   }
 

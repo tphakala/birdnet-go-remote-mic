@@ -129,8 +129,8 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   opens a device settings panel in every combination (audited with its codec
   mode list open, plus a check that it stays inside its card), and checks once
   that the Stream Status table fits its scroll box at 768 px, that the settings
-  form's selects are labelled and drive the other fields, and that focus stays
-  in a card that moves without `moveBefore` or is rebuilt
+  form's selects are labelled and drive the other fields, and that a form keeps
+  its focus when its card moves or is rebuilt, with and without `moveBefore`
   (`MockServer.editDevices`, or `POST /__mock/edit-devices?reverse=1`). Run it after layout, colour, type or focus changes; keep the fixtures
   in step with `types.ts`.
 

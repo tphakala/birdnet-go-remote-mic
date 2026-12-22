@@ -8,7 +8,7 @@ import { hideInactiveKey, readBoolPref, writeBoolPref } from "../../lib/prefs.ts
 import { store } from "../../lib/store.ts";
 import { deviceIdTitle } from "../../lib/text.ts";
 import type { Device, DeviceConfig } from "../../lib/types.ts";
-import { announce, clearBusy, deviceStateBadge, focusHolder, focusOnOrDropped, h, holdsFocus, ICON_COPY, iconSpan, modeLabel, reportClipboardFailure, setAttr, setBusy, setHidden, setText, showUnconfirmed, svgIcon, switchControl, writeToClipboard } from "../../lib/ui.ts";
+import { announce, clearBusy, deviceStateBadge, focusOnOrDropped, h, holdsFocus, ICON_COPY, iconSpan, modeLabel, moveNode, reportClipboardFailure, setAttr, setBusy, setHidden, setText, showUnconfirmed, svgIcon, switchControl, writeToClipboard } from "../../lib/ui.ts";
 import { apiErrorToast, type ConfigQueue, STALE_BASE_TEXT } from "./config-queue.ts";
 import { MeterConsole } from "./meter-console.ts";
 import { SettingsPanel } from "./settings-panel.ts";
@@ -209,6 +209,7 @@ export class DeviceCard {
       settingsButton: () => this.p.settingsBtn,
     });
     this.p = this.build(d);
+    this.p.article.append(this.panel.el);
   }
 
   public get el(): HTMLElement {
@@ -276,16 +277,22 @@ export class DeviceCard {
     this.p.live?.meterConsole.destroy();
     this.p = this.build(d);
     // Swap in place if the card was already mounted in the rack; otherwise the
-    // view's ordering pass inserts it.
-    if (oldArticle.parentNode) oldArticle.replaceWith(this.p.article);
+    // view's ordering pass inserts it. The panel moves while both articles are
+    // in the page, so an open form keeps its focus and an open list.
+    if (oldArticle.isConnected) {
+      oldArticle.before(this.p.article);
+      moveNode(this.p.article, this.panel.el, null);
+      oldArticle.remove();
+    } else this.p.article.append(this.panel.el);
     this.restoreFocus(saved);
   }
 
   // build creates the DOM skeleton for a device's shape with NO device data
   // written: header nodes with empty text, chips hidden, the toggle unchecked
-  // (or showing a pending change, see pendingWant), the body for the shape, and
-  // the settings panel moved in. sync fills every value. Trusted static SVG for the copy, lock and settings icons
-  // is assigned here; the avatar icon depends on state and is written by sync.
+  // (or showing a pending change, see pendingWant) and the body for the shape.
+  // The caller puts the settings panel in, and sync fills every value. Trusted
+  // static SVG for the copy, lock and settings icons is assigned here; the
+  // avatar icon depends on state and is written by sync.
   private build(d: Device): ArticleParts {
     const serving = d.state === "serving";
     // Decorative: the avatar icon repeats the state shown by the status badge.
@@ -416,9 +423,6 @@ export class DeviceCard {
       article.append(banner, h("div", { class: "rack-footer" }, footerNote, settingsBtn));
       idle = { banner, bannerIcon, bannerTitle, bannerDesc, footerNote };
     }
-    // The settings panel (and its live form, if open) moves into each new
-    // article.
-    article.append(this.panel.el);
 
     return {
       article, avatar, titleEl, hwEl, modeTag, rateTag, chTag, lockEl,
@@ -546,32 +550,23 @@ export class DeviceCard {
     }
   }
 
-  // captureFocus records where keyboard focus is inside the card before its
-  // article is rebuilt, so restoreFocus can put it back. Focus inside the
-  // settings panel is remembered by element identity (the panel is moved, not
-  // rebuilt); focus on a rebuilt control is remembered by its data-focus key
+  // captureFocus records which control of the article has keyboard focus before
+  // the article is rebuilt, so restoreFocus can put it back: its data-focus key
   // (toggle, settings, copy, token, clip-N), which the new article recreates.
-  private captureFocus(): { el?: HTMLElement; key?: string } | null {
+  // A control in the settings panel has no key: the panel is moved, not rebuilt,
+  // and moveNode keeps the focus in it.
+  private captureFocus(): string | null {
     const active = document.activeElement;
-    if (!(active instanceof HTMLElement) || !this.p.article.contains(active)) return null;
-    if (this.panel.el.contains(active)) return { el: focusHolder(active) };
-    const key = active.dataset.focus;
-    return key ? { key } : null;
+    return active instanceof HTMLElement && this.p.article.contains(active) ? (active.dataset.focus ?? null) : null;
   }
 
   // restoreFocus puts focus back after mount's rebuild. It runs before sync
   // updates the device record, so whether the device serves comes from the
   // rebuilt body.
-  private restoreFocus(saved: { el?: HTMLElement; key?: string } | null): void {
+  private restoreFocus(key: string | null): void {
     const serving = this.p.live !== null;
-    if (!saved) return;
-    if (saved.el) {
-      // The panel node was moved into the new article and is connected again.
-      if (saved.el.isConnected) saved.el.focus();
-      return;
-    }
-    if (saved.key) {
-      const node = this.p.article.querySelector<HTMLElement>(`[data-focus="${saved.key}"]`);
+    if (key) {
+      const node = this.p.article.querySelector<HTMLElement>(`[data-focus="${key}"]`);
       // A control that is gone or hidden in the rebuilt shape (copy and clip-N
       // after a flip to idle, or the token tag when the stream no longer needs
       // the token) cannot take focus; keep focus on the card via the settings
@@ -583,9 +578,9 @@ export class DeviceCard {
         // The token message only when the tag went because the token is no
         // longer needed; a device that stopped serving loses it too, and there
         // the token is still required.
-        const tokenDropped = saved.key === "token" && serving && !store.getState().status?.authRequired;
+        const tokenDropped = key === "token" && serving && !store.getState().status?.authRequired;
         const name = this.dev.name;
-        announce(this.host.announceEl, tokenDropped ? tokenHiddenMessage(name) : controlGoneMessage(name, saved.key, serving));
+        announce(this.host.announceEl, tokenDropped ? tokenHiddenMessage(name) : controlGoneMessage(name, key, serving));
       }
     }
   }

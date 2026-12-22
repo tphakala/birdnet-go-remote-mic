@@ -43,19 +43,19 @@ test("orderChildren moves a node in the parent with moveBefore and inserts a new
 
 test("orderChildren gives back the focus a move without moveBefore drops, without scrolling", () => {
   const button = new FakeNode("button");
-  for (const [what, moved, focused] of [
-    ["the moved node", button, button],
-    ["a control inside it", new FakeNode("card", button), button],
+  for (const [what, moved] of [
+    ["the moved node", button],
+    ["a control inside it", new FakeNode("card", button)],
   ] as const) {
     button.focusCalls.length = 0;
     const [a, b] = [new FakeNode("a"), new FakeNode("b")];
     const p = parentWith(a, b, moved);
-    fakeDocument.activeElement = focused;
+    fakeDocument.activeElement = button;
     // moved goes first, then b moves past a.
     orderChildren(p as unknown as Element, [moved, b, a] as unknown as Element[]);
     assert.equal(p.moves, 2);
-    assert.equal(fakeDocument.activeElement, focused, `focus on ${what} is kept`);
-    assert.deepEqual(focused.focusCalls, [{ preventScroll: true }], `focus on ${what} is given back once`);
+    assert.equal(fakeDocument.activeElement, button, `focus on ${what} is kept`);
+    assert.deepEqual(button.focusCalls, [{ preventScroll: true }], `focus on ${what} is given back once`);
   }
 });
 
