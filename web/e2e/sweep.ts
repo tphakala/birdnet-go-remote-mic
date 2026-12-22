@@ -34,7 +34,8 @@
 //   - once, at a tablet width, that the Stream Status table fits its scroll
 //     box with the mock's long file: device id in it;
 //   - once, in both color schemes with forced colors on (Windows High Contrast),
-//     that switches, Opus channels, tabs and CLIP buttons show whether they are on.
+//     that switches, channels, tabs and CLIP buttons show whether they are on, and
+//     that a loading switch does not and the System page's bars can be seen.
 //
 // It runs every combination of theme, viewport width and browser default font
 // size, over each view plus the open notification panel, theme menu and error
@@ -1426,9 +1427,43 @@ async function checkStreamTableFits(browser: Browser, serverUrl: string, finding
   }
 }
 
-// checkForcedColors opens Hedge's settings with forced colors on (Windows High
-// Contrast) and checks that a control that is on differs from one that is off,
-// and that the mark or text in it can be seen. Hedge has its stream off, both of
+// paint is the opaque color that a computed color gives over the ones under it,
+// topmost first; the last one must be opaque.
+function paint(...colors: string[]): [number, number, number] {
+  let under: [number, number, number] = [0, 0, 0];
+  for (const color of colors.reverse()) {
+    const [r = 0, g = 0, b = 0, alpha = 1] = (color.match(/[\d.]+/g) ?? []).map(Number);
+    const mix = (top: number, below: number): number => top * alpha + below * (1 - alpha);
+    under = [mix(r, under[0]), mix(g, under[1]), mix(b, under[2])];
+  }
+  return under;
+}
+
+// contrast is the WCAG contrast ratio of two painted colors.
+function contrast(a: [number, number, number], b: [number, number, number]): number {
+  const luminance = (rgb: [number, number, number]): number => {
+    const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [x, y] = [luminance(a), luminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+// A control as checkForcedColors reads it: whether it is on, the color that
+// shows it, and the mark or text in it (null without one) with what is painted
+// behind that.
+interface ForcedControl {
+  on: boolean;
+  box: string;
+  mark: string | null;
+  behind: string;
+}
+
+// checkForcedColors turns forced colors on (Windows High Contrast) and checks
+// that a control that is on differs from one that is off, that the mark or text
+// in it can be seen, that a switch still loading does not show its position, that
+// PCM channels keep the browser's own checkbox, and that the System page's bars
+// can be seen. It opens the settings of Hedge, which has its stream off, both of
 // its other switches on, and one of two Opus channels selected.
 async function checkForcedColors(browser: Browser, serverUrl: string, findings: Finding[]): Promise<void> {
   let where = "forced colors";
@@ -1441,48 +1476,82 @@ async function checkForcedColors(browser: Browser, serverUrl: string, findings: 
     const page = await context.newPage();
     await page.goto(`${serverUrl}/#/dashboard`);
     await openSettings(page, HEDGE);
+    const system = await context.newPage();
+    await system.goto(`${serverUrl}/#/system`);
+    await system.waitForSelector(VIEW_READY.system, { state: "attached", timeout: RECOVERY_MS });
     for (const scheme of THEMES) {
       where = `forced colors, ${scheme}`;
       await page.emulateMedia({ colorScheme: scheme });
-      // Each control as its state, the color that shows it, and that of the mark
-      // or text in it.
-      const controls = await page.evaluate((card: string) => {
+      await system.emulateMedia({ colorScheme: scheme });
+      const seen = await page.evaluate((card: string) => {
         const color = (el: Element, pseudo?: string): string => getComputedStyle(el, pseudo).backgroundColor;
+        const ground = color(document.body);
         const inputs = (group: string): HTMLInputElement[] => [...document.querySelectorAll<HTMLInputElement>(`${card} ${group} input`)];
-        // The mock clips every meter at once, so compare two copies of a button.
-        const clip = [true, false].map((on) => {
-          const button = document.querySelector(".clip-latch-btn")?.cloneNode(true) as HTMLElement;
-          button.classList.toggle("clipped", on);
-          document.querySelector("#channel-rack")?.append(button);
-          const read = { on, box: color(button), mark: getComputedStyle(button).color };
-          button.remove();
-          return read;
-        });
-        return {
+        const track = (input: Element): Element => input.nextElementSibling as Element;
+        // Reads a copy of the first match in a state the page may not be in now.
+        const copy = <T>(selector: string, read: (el: HTMLElement) => T): T => {
+          const el = document.querySelector(selector)?.cloneNode(true) as HTMLElement;
+          document.querySelector("#channel-rack")?.append(el);
+          const got = read(el);
+          el.remove();
+          return got;
+        };
+        const states = [true, false];
+        const controls: Record<string, ForcedControl[]> = {
           switches: inputs(".switch-control").map((el) => {
-            const track = el.nextElementSibling as Element;
-            return { on: el.checked, box: color(track), mark: color(track.firstElementChild as Element) };
+            const box = color(track(el));
+            return { on: el.checked, box, mark: color(track(el).firstElementChild as Element), behind: box };
           }),
-          channels: inputs(".opus-select").map((el) => ({ on: el.checked, box: color(el), mark: color(el, "::after") })),
+          channels: inputs(".opus-select").map((el) => {
+            const box = color(el);
+            return { on: el.checked, box, mark: el.checked ? color(el, "::after") : null, behind: box };
+          }),
+          "channel borders": inputs(".channel-select").map((el) => ({ on: el.checked, box: getComputedStyle(el.parentElement as Element).borderTopColor, mark: null, behind: "" })),
           tabs: [...document.querySelectorAll(".nav-item")].map((el) => {
             const style = getComputedStyle(el);
-            return { on: el.classList.contains("active"), box: style.borderTopColor, mark: style.color };
+            return { on: el.classList.contains("active"), box: style.borderTopColor, mark: style.color, behind: ground };
           }),
-          "clip buttons": clip,
+          "CLIP buttons": states.map((on) => copy(".clip-latch-btn", (el) => {
+            el.classList.toggle("clipped", on);
+            const style = getComputedStyle(el);
+            // Text that is still forced is painted on a box of the page's color.
+            const opaque = style.getPropertyValue("forced-color-adjust") === "none";
+            return { on, box: style.backgroundColor, mark: style.color, behind: opaque ? style.backgroundColor : ground };
+          })),
         };
+        const loading = states.map((on) => copy(`${card} .switch-control`, (el) => {
+          el.classList.add("is-loading");
+          const input = el.querySelector("input") as HTMLInputElement;
+          input.checked = on;
+          const style = getComputedStyle(track(input));
+          const thumb = getComputedStyle(track(input).firstElementChild as Element).visibility;
+          return `${style.backgroundColor} ${style.borderTopColor}, thumb ${thumb}`;
+        }));
+        // PCM mode drops the class that replaces the browser's own checkbox.
+        const pcm = copy(`${card} .opus-select`, (el) => {
+          el.classList.remove("opus-select");
+          return getComputedStyle(el.querySelector("input") as HTMLInputElement).appearance;
+        });
+        return { ground, controls, loading, pcm };
       }, deviceCard(HEDGE));
-      for (const [name, list] of Object.entries(controls)) {
+      const { ground } = seen;
+      for (const [name, list] of Object.entries(seen.controls)) {
         const on = list.filter((c) => c.on);
         const off = list.filter((c) => !c.on);
         if (on.length === 0 || off.length === 0) {
           fail(`${name} not found`, `found ${on.length} ${name} on and ${off.length} off, want both`);
           continue;
         }
-        // The missing mark of an unselected channel is transparent, so it differs too.
-        const hidden = list.find((c) => c.mark === c.box);
-        if (hidden) fail(`${name} mark`, `the mark of ${name} that are ${hidden.on ? "on" : "off"} has the color of the box around it`);
-        if (on.some((a) => off.some((b) => a.box === b.box))) fail(`${name} state`, `${name} that are on have the same color as those that are off`);
+        const hidden = list.find((c) => c.mark !== null && contrast(paint(c.mark, c.behind, ground), paint(c.behind, ground)) < 3);
+        if (hidden) fail(`${name} mark`, `the mark or text of ${name} that are ${hidden.on ? "on" : "off"} is ${hidden.mark} on ${hidden.behind}`);
+        // The channel border only backs up the tick or the filled box.
+        const min = name === "channel borders" ? 1.5 : 3;
+        if (on.some((a) => off.some((b) => contrast(paint(a.box, ground), paint(b.box, ground)) < min))) fail(`${name} state`, `${name} that are on are ${on[0]?.box}, too close to ${off[0]?.box} of those that are off`);
       }
+      if (seen.loading[0] !== seen.loading[1] || !seen.loading[0]?.endsWith("hidden")) fail("loading switch", `a switch that is still loading shows its position: ${seen.loading.join(" when on, ")} when off`);
+      if (seen.pcm === "none") fail("PCM channels", "a PCM channel has lost the browser's own checkbox, whose tick shows that it is on");
+      const bars = await system.evaluate(() => [...document.querySelectorAll(".progress-bar-fill")].map((el) => getComputedStyle(el).backgroundColor));
+      if (bars.length === 0 || bars.some((fill) => contrast(paint(fill, ground), paint(ground)) < 3)) fail("bars", `the System page's bars are ${bars.join(", ") || "missing"} on ${ground}`);
     }
   } catch (err) {
     fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
@@ -1755,12 +1824,13 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
         await checkMovedCardFocus(page, server, findings);
         await checkSettingsSelects(page, server, findings);
         await checkSettingsSave(page, server, findings);
-        await checkForcedColors(browser, serverUrl, findings);
       }
       if (views.includes("system")) {
         await checkModals(page, server, findings);
         await checkStreamTableFits(browser, serverUrl, findings);
       }
+      // It reads both views.
+      if (views.includes("dashboard") || views.includes("system")) await checkForcedColors(browser, serverUrl, findings);
     }
 
     // Open states, checked on the dashboard: only the overlay is audited for

@@ -131,7 +131,8 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   that the Stream Status table fits its scroll box at 768 px, that the settings
   form's selects are labelled and drive the other fields, what a save sends
   (`MockServer.patchedDevices`, `refuseConfig`), that switches, channels,
-  tabs and CLIP show their state with forced colors on, and that a form keeps its focus
+  tabs, CLIP and the System bars show their state with forced colors on, and that
+  a form keeps its focus
   when its card moves or is rebuilt, with and without `moveBefore`, and is still
   in the window after a rebuild
   (`MockServer.editDevices`, or `POST /__mock/edit-devices?reverse=1`). Run it after layout, colour, type or focus changes; keep the fixtures
