@@ -162,8 +162,12 @@ func TestServeReturnsPermanentAcceptError(t *testing.T) {
 		listener := &recordingListener{}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
+		start := time.Now()
 		if err := New(Config{Listener: listener}).serve(ctx, ln); !errors.Is(err, syscall.EINVAL) {
 			t.Errorf("serve: got %v, want EINVAL", err)
+		}
+		if got := time.Since(start); got != closeTime {
+			t.Errorf("serve returned after %v, want %v (at once, not when its context ends)", got, closeTime)
 		}
 		ln.checkClosed(t)
 		if listener.acceptFailures != 0 {
