@@ -67,9 +67,10 @@ type Listener interface {
 	ClientConnected(path, remote string)
 	ClientDisconnected(path, remote string, reason DisconnectReason)
 	// AcceptFailed reports a transient Accept error: no new client gets in
-	// until a retry succeeds, while playing clients are unaffected. It is called
-	// for every failed attempt, at most acceptRetryMax apart while the failure
-	// lasts, so a longer stretch without calls is the recovery.
+	// until a retry succeeds. It is called for every failed attempt, about a
+	// second apart at most while they last. No call reports the recovery: a much
+	// longer silence means that an attempt worked or that Accept waits for the
+	// next client.
 	AcceptFailed(err error)
 }
 

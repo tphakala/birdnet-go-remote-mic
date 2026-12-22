@@ -508,8 +508,11 @@ func TestFlapIDOf(t *testing.T) {
 
 // TestStreamEventsAcceptFailure pins that a streak of failed accepts raises one
 // warning, that a sweep clears it only once acceptQuiet has passed since the last
-// failure, with no client needed, and that the next streak raises it again.
+// failure, with no client needed, that the next streak raises it again, and that
+// each of these logs one line.
 func TestStreamEventsAcceptFailure(t *testing.T) {
+	// Not parallel: it swaps the process-wide log output.
+	out := captureLog(t)
 	pub := &recordedPub{}
 	now := time.Unix(0, 0)
 	se := newStreamEvents(pub, func() time.Time { return now })
@@ -526,6 +529,9 @@ func TestStreamEventsAcceptFailure(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("%s: got %v, want %v", when, got, want)
 		}
+		if lines := strings.Count(out.String(), "rtsp: "); lines != len(want) {
+			t.Errorf("%s: got %d log lines, want %d:\n%s", when, lines, len(want), out)
+		}
 	}
 
 	for range 4 {
@@ -539,8 +545,12 @@ func TestStreamEventsAcceptFailure(t *testing.T) {
 	}
 	now = now.Add(time.Second)
 	se.sweep(now)
-	se.sweep(now.Add(flapSweepInterval))
 	check("acceptQuiet after the last failure", opOnset, opClear)
+	se.sweep(now.Add(flapSweepInterval))
+	check("a sweep later", opOnset, opClear)
+	if msg := pub.notes[1].n.Message; !strings.Contains(msg, acceptQuiet.String()) {
+		t.Errorf("clear message = %q, want it to say how long no accept has failed (%v)", msg, acceptQuiet)
+	}
 	se.AcceptFailed(errAccept)
 	check("the next streak", opOnset, opClear, opOnset)
 }

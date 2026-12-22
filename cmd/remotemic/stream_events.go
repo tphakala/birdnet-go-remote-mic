@@ -30,12 +30,13 @@ const (
 	// quiet window, and a client that recovers into a steady connection (its
 	// reconnect lands inside the quiet window and is suppressed) or gives up
 	// entirely sends no such connect, so without this sweep the warning would stay
-	// pinned. The interval only bounds how long past flapQuiet a stale warning
-	// lingers, so it is coarse.
+	// pinned. The interval only bounds how long past flapQuiet, or acceptQuiet, a
+	// stale warning lingers, so it is coarse.
 	flapSweepInterval = 30 * time.Second
 	// acceptQuiet is how long the RTSP listener must go without a failed accept
-	// before a sweep reports it recovered. While it fails it retries at least once
-	// a second.
+	// before a sweep takes it as recovered. It retries about once a second while
+	// it fails, so silence means that an attempt worked or that it waits for the
+	// next client.
 	acceptQuiet = 20 * time.Second
 )
 
@@ -65,9 +66,8 @@ type streamEvents struct {
 	// currently flapping (and so per-connection infos are suppressed) is read
 	// straight from the detector via Flap.Active.
 	paths map[flapID]*notify.Flap
-	// acceptFailedAt is when the RTSP listener last failed to accept a client; it
-	// is zero while the listener works.
-	acceptFailedAt time.Time
+	// accept is active from a failed accept until none has failed for acceptQuiet.
+	accept *notify.Hysteresis
 }
 
 // flapID identifies one flap detector: a stream path and the host (no port) a
@@ -96,7 +96,7 @@ func newStreamEvents(pub notify.Publisher, clock func() time.Time) *streamEvents
 	if clock == nil {
 		clock = time.Now
 	}
-	return &streamEvents{pub: pub, clock: clock, sweepInterval: flapSweepInterval, paths: map[flapID]*notify.Flap{}}
+	return &streamEvents{pub: pub, clock: clock, sweepInterval: flapSweepInterval, paths: map[flapID]*notify.Flap{}, accept: notify.NewHysteresis(0, acceptQuiet)}
 }
 
 // streamFlapKey is the condition key for a flapping-client warning on a path from
@@ -173,19 +173,21 @@ func (s *streamEvents) ClientDisconnected(path, remote string, reason rtspserver
 func (s *streamEvents) AcceptFailed(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	first := s.acceptFailedAt.IsZero()
-	s.acceptFailedAt = s.clock()
+	now := s.clock()
+	first := s.accept.Observe(now, true) == notify.TransitionOnset
+	// The quiet time starts now, not at the next sweep.
+	s.accept.Observe(now, false)
 	if !first {
 		return
 	}
-	log.Printf("rtsp: cannot accept new clients: %v (retrying; playing clients continue)", err)
+	log.Printf("rtsp: accepting clients failed: %v (retrying, new clients may not get in)", err)
 	s.pub.Onset(notify.Notification{
 		Severity: notify.SeverityWarning,
 		Category: notify.CategoryStream,
 		Key:      acceptFailingKey,
 		Source:   applianceSource,
-		Title:    "New clients cannot connect",
-		Message:  fmt.Sprintf("The RTSP server cannot accept new connections (%v); it keeps retrying, and clients already playing continue", err),
+		Title:    "New clients may not get in",
+		Message:  fmt.Sprintf("The RTSP server failed to accept connections (%v). It keeps retrying, which does not disconnect the clients already playing.", err),
 	})
 }
 
@@ -216,13 +218,12 @@ func (s *streamEvents) Run(ctx context.Context) {
 func (s *streamEvents) sweep(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.acceptFailedAt.IsZero() && now.Sub(s.acceptFailedAt) >= acceptQuiet {
-		s.acceptFailedAt = time.Time{}
-		log.Print("rtsp: accepting new clients again")
+	if s.accept.Observe(now, false) == notify.TransitionClear {
+		log.Printf("rtsp: no failed accept for %v, new clients should get in again", acceptQuiet)
 		s.pub.Clear(acceptFailingKey, notify.Notification{
 			Severity: notify.SeverityInfo,
-			Title:    "New clients can connect again",
-			Message:  "The RTSP server accepts new connections again",
+			Title:    "New clients should get in again",
+			Message:  fmt.Sprintf("The RTSP server has not failed to accept a connection for %v", acceptQuiet),
 		})
 	}
 	for id, flap := range s.paths {
