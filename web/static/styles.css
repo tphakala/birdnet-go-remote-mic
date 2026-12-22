@@ -1489,6 +1489,11 @@ input[type="checkbox"]:checked + .switch-track .switch-thumb {
 .is-loading .switch-thumb {
   visibility: hidden;
 }
+/* Its checkbox may be on already: the browser restores it on Back. */
+.is-loading input[type="checkbox"]:checked + .switch-track {
+  background: var(--bg-surface-active);
+  border-color: var(--border-base);
+}
 .switch-control:has(input:disabled),
 .switch-control:has(input[aria-disabled="true"]) {
   cursor: progress;
