@@ -619,7 +619,7 @@ type Device struct {
 	// Examples: 2880
 	PeriodFrames *int `json:"periodFrames,omitempty"`
 
-	// Periods Number of capture periods in the device's capture buffer, as the driver granted when the device last opened. The appliance asks for a buffer of at least 1 s, and up to 2 s after repeated shortfalls; a driver that allows less grants fewer periods and the device opens with them. Present together with periodFrames; the buffer holds periodFrames times periods frames.
+	// Periods Number of capture periods in the device's capture buffer, as the driver granted when the device last opened. The appliance asks for a buffer of at least 1 s, and up to 2 s after repeated shortfalls, but for less when an open at 60 ms periods fails; a driver that allows less grants fewer periods and the device opens with them. Present together with periodFrames; the buffer holds periodFrames times periods frames.
 	//
 	//
 	// Examples: 17
