@@ -394,13 +394,16 @@ export function moveNode(parent: Element, node: Element, target: Element | null)
 
 // keepFocus runs change, which moves nodes about the page, and gives a focus
 // that it dropped back to the element that held it, if that is still in the
-// page. It does so once, after the whole change, and without scrolling: the
-// caller decides whether the page should follow the focus.
+// page. It does so once, after the whole change or when it throws, and without
+// scrolling: the caller decides whether the page should follow the focus.
 export function keepFocus(doc: Document, change: () => void): void {
   const held = doc.activeElement as HTMLElement | null;
-  change();
-  const now = doc.activeElement;
-  if (held !== now && held?.isConnected && (now === null || now === doc.body)) held.focus({ preventScroll: true });
+  try {
+    change();
+  } finally {
+    const now = doc.activeElement;
+    if (held !== now && held?.isConnected && (now === null || now === doc.body)) held.focus({ preventScroll: true });
+  }
 }
 
 // orderChildren puts nodes into parent in the given order. In steady state

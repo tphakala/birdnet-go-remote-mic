@@ -73,6 +73,20 @@ test("orderChildren keeps the focus in a node it takes from another parent", () 
   }
 });
 
+test("orderChildren gives back the focus when its list of nodes throws part way", () => {
+  const button = new FakeNode("button");
+  const [a, b, card] = [new FakeNode("a"), new FakeNode("b"), new FakeNode("card", button)];
+  const p = parentWith(a, b, card);
+  fakeDocument.activeElement = button;
+  function* nodes(): Generator<Element> {
+    yield card as unknown as Element;
+    throw new Error("no more nodes");
+  }
+  assert.throws(() => orderChildren(p as unknown as Element, nodes()));
+  assert.deepEqual(names(p), ["card", "a", "b"], "the card moved before the error");
+  assert.equal(fakeDocument.activeElement, button);
+});
+
 test("orderChildren leaves focus alone when no node it moves or inserts holds it", () => {
   const [a, b, c, fresh] = [new FakeNode("a"), new FakeNode("b"), new FakeNode("c"), new FakeNode("fresh")];
   const p = parentWith(a, b, c);
