@@ -2,6 +2,10 @@
 // and KeyedList so they run in node:test without a browser. Not a test file
 // itself (web:test runs test/*.test.ts only).
 
+// fakeDocument holds the focus, as the page's document does; null stands for
+// focus on the body.
+export const fakeDocument: { activeElement: FakeNode | null } = { activeElement: null };
+
 // FakeParent keeps an ordered child list and counts insertBefore calls
 // (moves) and detaching removals (removes); its children expose
 // nextElementSibling as the DOM does.
@@ -12,13 +16,17 @@ export class FakeParent {
   // moveBefore moves a child without detaching it, so it does not count in
   // moves; only withMoveBefore sets it.
   moveBefore?: (node: FakeNode, target: FakeNode | null) => void;
+  readonly ownerDocument = fakeDocument;
 
   get firstElementChild(): FakeNode | null {
     return this.kids[0] ?? null;
   }
 
+  // insertBefore detaches a node that is already a child, which drops a focus
+  // inside it, as the DOM does.
   insertBefore(node: FakeNode, target: FakeNode | null): void {
     this.moves++;
+    if (node.parent && node.contains(fakeDocument.activeElement)) fakeDocument.activeElement = null;
     this.place(node, target);
   }
 
@@ -33,9 +41,23 @@ export class FakeParent {
 export class FakeNode {
   parent: FakeParent | null = null;
   readonly name: string;
+  // The options of every focus() call.
+  readonly focusCalls: (FocusOptions | undefined)[] = [];
+  private readonly inner: FakeNode | null;
 
-  constructor(name: string) {
+  // inner is a node inside this one, as a control is inside a card.
+  constructor(name: string, inner: FakeNode | null = null) {
     this.name = name;
+    this.inner = inner;
+  }
+
+  contains(other: FakeNode | null): boolean {
+    return other !== null && (other === this || this.inner?.contains(other) === true);
+  }
+
+  focus(options?: FocusOptions): void {
+    this.focusCalls.push(options);
+    fakeDocument.activeElement = this;
   }
 
   get parentNode(): FakeParent | null {

@@ -15,6 +15,8 @@
 //   - an Available Devices card patched in place: after the device's name and
 //     capabilities change between polls, a selection in its id row survives and
 //     the card shows the new text (also once);
+//   - focus on a device card that moves when the device order changes, with
+//     Element.moveBefore removed as in Safari (also once);
 //   - the native <dialog> modals: the confirm dialog open (audited like a view,
 //     in every combination), and, once, that Cancel takes focus, Escape and an
 //     outside click close a confirm and return focus, the access-token
@@ -1068,6 +1070,46 @@ async function checkAvailablePatch(page: Page, server: MockServer, findings: Fin
   }
 }
 
+// checkMovedCardFocus reverses the device order in a browser without
+// Element.moveBefore, as Safari is, and checks that focus stays on the same
+// control in a card that moves. It uses the last card, because the others move
+// around the first one.
+async function checkMovedCardFocus(browser: Browser, server: MockServer, findings: Finding[]): Promise<void> {
+  const where = "focus in a moved card";
+  const fail = (key: string, detail: string): void => {
+    findings.push({ kind: "focus", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
+  };
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    await context.addInitScript(() => {
+      delete (Element.prototype as Partial<Element>).moveBefore;
+    });
+    const page = await context.newPage();
+    await page.goto(`${server.url}/#/dashboard`);
+    await page.waitForSelector("#channel-rack .card-settings-toggle", { state: "visible", timeout: RECOVERY_MS });
+    const held = await page.evaluate(() => {
+      const last = [...document.querySelectorAll<HTMLElement>("#channel-rack .card-settings-toggle")].at(-1);
+      if (!last || typeof last.moveBefore === "function") return false;
+      last.dataset.sweepMark = "1";
+      last.focus();
+      return document.activeElement === last;
+    });
+    if (!held) {
+      fail("not set up", "the last card's settings button did not take focus, or moveBefore is still there");
+      return;
+    }
+    server.editDevices({ reverse: true });
+    await page.waitForFunction((sel: string) => document.querySelector(sel)?.hasAttribute("data-sweep-mark") === true, "#channel-rack .card-settings-toggle", { timeout: RECOVERY_MS });
+    const active = await page.evaluate(() => (document.activeElement?.hasAttribute("data-sweep-mark") ? "" : document.activeElement?.tagName ?? "none"));
+    if (active) fail("focus dropped", `focus is on ${active} after the card moved, want the settings button that held it`);
+  } catch (err) {
+    fail("setup", `the reorder did not finish: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    server.editDevices();
+    await context.close();
+  }
+}
+
 // TABLET_WIDTH is a viewport inside the band where the Stream Status table
 // needs its source-id wrap rule: narrower, the table scrolls in its box with
 // or without the rule; wider, it fits either way.
@@ -1376,7 +1418,10 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
     // first one is enough.
     if (combo === combos[0]) {
       await checkRetryFocus(page, server, views, findings);
-      if (views.includes("dashboard")) await checkAvailablePatch(page, server, findings);
+      if (views.includes("dashboard")) {
+        await checkAvailablePatch(page, server, findings);
+        await checkMovedCardFocus(browser, server, findings);
+      }
       if (views.includes("system")) {
         await checkModals(page, server, findings);
         await checkStreamTableFits(browser, serverUrl, findings);

@@ -127,8 +127,10 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   (`MockServer.setUpdatePhase`, or `POST /__mock/update?phase=installing` on a
   running mock while the Update confirm is open). It also
   opens a device settings panel in every combination (audited, plus a check
-  that it stays inside its card) and checks once, at 768 px, that the Stream
-  Status table fits its scroll box. Run it after layout, colour, type or focus changes; keep the fixtures
+  that it stays inside its card) and checks once that the Stream Status table
+  fits its scroll box at 768 px and that a card which moves without
+  `moveBefore` keeps its focus (`MockServer.editDevices`, or
+  `POST /__mock/edit-devices?reverse=1`). Run it after layout, colour, type or focus changes; keep the fixtures
   in step with `types.ts`.
 
 ## Accessibility (a CI gate, not a nicety)
