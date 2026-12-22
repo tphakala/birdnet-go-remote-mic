@@ -226,7 +226,7 @@ const maxQueueBytes = 8 << 20
 // packets, so without the cap a stalled client could hold the feed's maximum
 // of 512 frames of 61440 bytes each.
 // A queue capped below the burst makes a slow subscriber drop part of a stall
-// backlog, counted as dropped frames. Unknown geometry (a file source)
+// backlog, counted as dropped frames. An unknown period length
 // returns 0, the feed's default depth.
 func SubscriberDepth(s *config.Stream, rate, channels, periodFrames, periods int) int {
 	burst := BurstFrames(s, rate, channels, periodFrames, periods)

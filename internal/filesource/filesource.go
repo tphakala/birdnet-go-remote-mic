@@ -143,6 +143,10 @@ type Source struct {
 	once sync.Once
 }
 
+// PeriodFrames is the length in frames of the periods a source at rate
+// delivers: 20 ms.
+func PeriodFrames(rate int) int { return max(1, rate/50) }
+
 // Open validates cfg and opens the first file that qualifies. A file qualifies
 // when its header passes the rate and channel checks and its first read
 // returns audio; those bytes start the first period. The files skipped before
@@ -155,7 +159,7 @@ func Open(cfg Config) (*Source, error) {
 	s := &Source{
 		cfg:          cfg,
 		logf:         cfg.Logf,
-		periodFrames: max(1, cfg.Rate/50),
+		periodFrames: PeriodFrames(cfg.Rate),
 		logged:       make(map[string]string),
 		done:         make(chan struct{}),
 	}

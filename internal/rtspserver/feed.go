@@ -31,16 +31,15 @@ const (
 	// packets), or 64 PCM batches (one per capture period wherever a period
 	// fits in one batch, such as 48 kHz mono up to 80 ms). The appliance
 	// raises a stream's depth (NewFeedDepth) to hold the frames its stage
-	// makes from a full capture backlog (pipeline.SubscriberDepth), which
-	// matters where short periods or the 15360-byte L16 packet cap make many
-	// frames.
+	// makes from a full fan-out queue, about 8 s of audio
+	// (pipeline.SubscriberDepth).
 	subQueueDepth = 64
 	// maxSubQueueDepth caps a subscriber queue. It fits every geometry the
-	// appliance asks for; a driver that grants a longer ring than asked, or
-	// rounds to an odd period, can need more, and a slow subscriber then drops
-	// part of a burst, counted as dropped frames. The memory a stalled PCM
-	// client holds is bounded by pipeline.SubscriberDepth's 8 MiB cap, or by
-	// the 64-frame floor for a source that reports no geometry.
+	// appliance asks for (8 s of 20 ms periods is 400 PCM frames); a driver
+	// that grants periods under about 16 ms can need more, and a slow
+	// subscriber then drops part of a burst, counted as dropped frames. The
+	// memory a stalled PCM client holds is bounded by
+	// pipeline.SubscriberDepth's 8 MiB cap.
 	maxSubQueueDepth = 512
 )
 

@@ -129,7 +129,7 @@ The UI is HTTPS only. A plain `http://<host>:8443/` request is redirected to
 certificate warning until the certificate is trusted. Port 80 does not redirect.
 
 A capture overrun (an ALSA xrun) means the capture fell behind the sound card
-and its buffer (at least 500 ms where the driver allows it) filled before it
+and its buffer (at least 1 s where the driver allows it) filled before it
 was read, so audio was lost on every stream of that device; it usually points
 at a busy host or an unstable USB connection (a
 recovered system suspend counts as one too). With notifications on (the
@@ -697,15 +697,15 @@ For a local end-to-end check without hardware, use the ALSA loopback
   stream settings clears it as soon as the device opens. A card-index device
   is not retried this way either.
 - Each hardware device captures with a 60 ms period and asks for a buffer of at least
-  500 ms; a driver may grant a nearby period, a driver that allows less
+  1 s; a driver may grant a nearby period, a driver that allows less
   buffer grants fewer periods, and the Dashboard shows what it granted. If
   that fails to open for a reason other than the device being busy, gone or
-  permanently unopenable, that open uses a 20 ms period with the same 500 ms
+  permanently unopenable, that open uses a 20 ms period with a 500 ms
   buffer, and if the driver refuses that buffer too, the capture library's
   80 ms default. The device is not escalated from either; its next open asks
   for the 60 ms period again.
 - A device that keeps falling short of its sample rate (the capture
-  library's shortfall check) is reopened with a 1 s buffer at the same 60 ms
+  library's shortfall check) is reopened with a 2 s buffer at the same 60 ms
   period after two shortfalls. The shortfall check spans 20 buffers of audio
   (at least 2 s), so it takes longer to detect with the larger buffer. A
   warning notification names the buffer in use. The
@@ -719,6 +719,10 @@ For a local end-to-end check without hardware, use the ALSA loopback
   The Dashboard card of a serving device shows the period length and period
   count the driver granted, raised or not, and its tooltip gives the buffer
   length. A capture that cannot report its geometry shows nothing.
+- Each stream queues about 8 s of audio in front of its encoder (at most
+  8 MiB, so less for many channels at a very high rate). When other programs
+  take the CPU for a few seconds, the audio arrives late, in a burst, instead
+  of being lost. Load that lasts longer still drops audio.
 - Practical limits are hardware, not software: ALSA `hw:` devices are
   single-client (the config rejects a device id used twice, and a second entry
   that resolves to hardware another entry already captures from is skipped), USB isochronous

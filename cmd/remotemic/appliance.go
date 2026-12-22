@@ -502,7 +502,11 @@ func (a *appliance) runningParams() map[string]config.Device {
 // extraction, encoding, or waking the idle stages. When the capture ends
 // the fan-out closes the stream feeds, so every stage goroutine returns, and
 // pump waits for them before reporting so no stage outlives the device's
-// teardown. When a stage (an encode fault) ended the device, the result carries
+// teardown. A stage that was behind first encodes what is queued, up to 8 s of
+// audio or about 2 s of CPU per Opus stream on the slowest boards, which delays
+// the report of a device that died while its stages were short of CPU. A device
+// stopped on purpose does not wait for that, since stop closes its feeds first.
+// When a stage (an encode fault) ended the device, the result carries
 // that stage's error and names its stream; each stream's first encoded frame is
 // recorded on it (noteEncoded) for the unattended retry's settle.
 func (a *appliance) pump(rt *deviceRuntime) {

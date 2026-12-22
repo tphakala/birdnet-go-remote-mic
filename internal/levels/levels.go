@@ -46,10 +46,10 @@ const Window = 100 * time.Millisecond
 // emptyGrace is how long a run of windows that no capture period reached
 // repeats the last measured levels before it reads as the floor. Capture periods
 // are 20 to 60 ms, but a pump delay the capture ring absorbs arrives later as a
-// burst, so a healthy capture can leave a gap up to its granted buffer (1 s at
+// burst, so a healthy capture can leave a gap up to its granted buffer (2 s at
 // the largest); a longer gap is a stalled or stopped capture. It stays well
 // under the signal monitor's 5 s minimum zero dwell.
-const emptyGrace = time.Second
+const emptyGrace = 2 * time.Second
 
 // ChannelLevels is one capture channel's audio levels over the last measurement
 // window. The JSON tags match the OpenAPI ChannelLevels schema exactly.

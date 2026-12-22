@@ -868,7 +868,7 @@ func TestSignalEmptyWindowsKeepPresenceAndClearDwells(t *testing.T) {
 
 // TestRunSignalStoppedCaptureRaisesZeroAfterGrace drives the real hub and its
 // clock: a capture that stops delivering is held for the hub's empty grace, then
-// reads as the floor, so stuck-at-zero still raises, about 1 s later than the
+// reads as the floor, so stuck-at-zero still raises, about 2 s later than the
 // zero dwell alone.
 func TestRunSignalStoppedCaptureRaisesZeroAfterGrace(t *testing.T) {
 	t.Parallel()
@@ -884,19 +884,19 @@ func TestRunSignalStoppedCaptureRaisesZeroAfterGrace(t *testing.T) {
 		go hub.Run(ctx) // ticks every 100 ms from bubble time 0
 
 		// The window ending at 100 ms carries audio. The first empty window is at
-		// 200 ms; the hold lasts through 1100 ms, the floor reads from 1200 ms,
-		// and the 5 s zero dwell raises at 6200 ms (5200 ms without the hold).
+		// 200 ms; the hold lasts through 2100 ms, the floor reads from 2200 ms,
+		// and the 5 s zero dwell raises at 7200 ms (5200 ms without the hold).
 		time.Sleep(50 * time.Millisecond)
 		m.Observe(period(16384))            // half scale
-		time.Sleep(5700 * time.Millisecond) // 5750 ms
+		time.Sleep(6700 * time.Millisecond) // 6750 ms
 		synctest.Wait()
 		if rec.isActive(audioZeroKey("x")) {
-			t.Fatal("zero raised at 5750 ms: the empty windows were not held")
+			t.Fatal("zero raised at 6750 ms: the empty windows were not held")
 		}
-		time.Sleep(500 * time.Millisecond) // 6250 ms
+		time.Sleep(500 * time.Millisecond) // 7250 ms
 		synctest.Wait()
 		if !rec.isActive(audioZeroKey("x")) {
-			t.Fatal("zero not raised at 6250 ms: the hold never expired")
+			t.Fatal("zero not raised at 7250 ms: the hold never expired")
 		}
 		cancel()
 		synctest.Wait()

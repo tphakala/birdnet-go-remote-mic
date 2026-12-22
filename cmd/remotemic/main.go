@@ -333,13 +333,18 @@ func (a *appliance) openRuntime(dev *config.Device, step int, hub *levels.Hub) (
 func buildRuntime(dev *config.Device, base audio.Source, format string, hub *levels.Hub) (*deviceRuntime, error) {
 	rate, channels := base.Negotiated()
 	granted, _ := audio.NegotiatedGeometry(base)
-	// The queues are sized from the ring the driver granted, so the backlog a
-	// capture delivers at once after a stall is queued rather than dropped: the
-	// fan-out holds the whole ring, and each subscriber the frames its stage
-	// makes from a full fan-out queue, a PCM queue up to 8 MiB of payload
-	// (pipeline.SubscriberDepth). A source that reports no geometry (a file
-	// source) keeps the minimum depths.
-	fanDepth := audio.FanoutDepth(granted, rate)
+	// The fan-out queue holds about 8 s of audio (audio.FanoutDepth), and each
+	// subscriber the frames its stage makes from a full fan-out queue, a PCM
+	// queue up to 8 MiB of payload (pipeline.SubscriberDepth). So a stage that
+	// falls behind and catches up, or a capture that delivers a backlog at once
+	// after a stall, loses nothing within those bounds. Only a file source
+	// reports no geometry; its period is filled in for the sizing alone, so the
+	// runtime still reports none.
+	sizing := granted
+	if sizing.PeriodFrames == 0 {
+		sizing.PeriodFrames = filesource.PeriodFrames(rate)
+	}
+	fanDepth := audio.FanoutDepth(sizing, rate, channels)
 
 	// Build every stream's stage, SDP and track before starting anything, so a
 	// failure here closes the capture and reports the device skipped rather than
@@ -354,7 +359,7 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 			_ = base.Close()
 			return nil, fmt.Errorf("build sdp for %s: %w", s.Path, serr)
 		}
-		frames := rtspserver.NewFeedDepth(pipeline.SubscriberDepth(&s, rate, selCount, granted.PeriodFrames, fanDepth))
+		frames := rtspserver.NewFeedDepth(pipeline.SubscriberDepth(&s, rate, selCount, sizing.PeriodFrames, fanDepth))
 		streams = append(streams, &streamRuntime{
 			stream: s,
 			stage:  stage,
