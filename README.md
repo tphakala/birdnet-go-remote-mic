@@ -163,7 +163,7 @@ all), with TXT records that carry everything needed to adopt the stream:
 else `none`), and a `txtvers`. It sends goodbye packets on shutdown so stale entries
 clear promptly. When a config save starts, stops, or restarts a device, a
 hardware-change retry starts one, or a device restarted by the automatic retry
-counts as recovered (it has kept serving for 30 seconds, see Multi-device
+counts as recovered (it has kept serving for 60 seconds, see Multi-device
 behaviour), the whole advertisement is rebuilt, because
 the responder cannot retire a single service; a retry or hardware change that
 would advertise exactly what is already advertised skips the rebuild. A
@@ -680,11 +680,11 @@ For a local end-to-end check without hardware, use the ALSA loopback
   30 s, 1 min, 2 min, then every 5 minutes, while the process is up (with
   management disabled the process exits once nothing serves, as above). Its
   error notification stays raised across attempts and clears once a retried
-  restart has kept serving for 30 seconds, so a device that keeps failing is
+  restart has kept serving for 60 seconds, so a device that keeps failing is
   reported once, not on every attempt. A stream encodes only while a client
   plays it, so after an encoder error on a stream the notification clears only
   once a client has played that stream on the restarted device and encoding
-  worked, and the device has then kept serving for 30 seconds; until then it
+  worked, and the device has then kept serving for 60 seconds; until then it
   stays raised while the device serves. Its RTSP path serves again as soon as
   the restart opens it. A config save restarts it at once, starts the delays
   over, and clears the notification as soon as it opens (except after an

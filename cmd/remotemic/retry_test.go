@@ -188,6 +188,19 @@ func TestRetryDeviceThatDiesAfterOpenDoesNotFlap(t *testing.T) {
 	})
 }
 
+// TestRetrySettleOutlastsShortfallCheck pins that a device still short of its
+// sample rate at the top ladder step dies inside the settle, so it stays
+// reported once instead of being reported recovered on every attempt. The
+// capture library judges a shortfall over 20 buffers, and a grant rounds the
+// buffer up to whole periods.
+func TestRetrySettleOutlastsShortfallCheck(t *testing.T) {
+	t.Parallel()
+	top := geometryLadder[len(geometryLadder)-1]
+	if check := 20 * (top.buffer + top.period); check >= retrySettle {
+		t.Errorf("shortfall check at the top step takes up to %v, want less than retrySettle (%v)", check, retrySettle)
+	}
+}
+
 // TestRetryCauseSwitchKeepsOneCondition pins the markDown keep-rule in both
 // directions: while an unattended restart is in flight, a failure that moves
 // between two retryable causes (the capture died, then the reopen failed busy,
@@ -457,7 +470,7 @@ func TestRetryBackoffResetsAfterStableService(t *testing.T) {
 				defer shutdownApp(app, cancel)
 				failOpenTimes(app, log, 1)
 				app.reconcile(&config.Config{Devices: []config.Device{testDevice("moth", idMoth, "/m", 48000)}})
-				// The retry at 5 s opens it; it settles at 35 s.
+				// The retry at 5 s opens it; it settles at 65 s.
 				runFor(t, app, retryBackoff[0]+retrySettle+tc.served)
 				if s := app.devices["moth"].currentState(); s != mgmtserver.StateServing {
 					t.Fatalf("moth state = %s, want serving", s)
