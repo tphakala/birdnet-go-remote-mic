@@ -498,6 +498,15 @@ textarea {
   box-shadow: var(--shadow-sm);
   border-color: var(--border-subtle);
 }
+/* Forced colors show the transparent border of the other tabs too. */
+@media (forced-colors: active) {
+  .nav-item {
+    border-color: Canvas;
+  }
+  .nav-item.active {
+    border-color: Highlight;
+  }
+}
 
 /* Header Utilities */
 .header-actions {
@@ -1344,6 +1353,19 @@ select.field-input option {
   border-radius: 2px;
   background: var(--accent-cyan);
 }
+/* Forced colors flatten the tint and the indicator of a selected channel. PCM
+   mode keeps the browser's own tick. */
+@media (forced-colors: active) {
+  .channel-checkbox:has(input:checked) {
+    border-color: Highlight;
+  }
+  .channel-select.opus-select .channel-checkbox input:checked {
+    background: Highlight;
+  }
+  .channel-select.opus-select .channel-checkbox input:checked::after {
+    background: HighlightText;
+  }
+}
 
 /* Custom Switch Toggle */
 /* Visually hides an element while keeping it in the accessibility tree and
@@ -1438,6 +1460,20 @@ input[type="checkbox"]:checked + .switch-track .switch-thumb {
 .switch-control:active .switch-thumb {
   width: 16px;
 }
+/* Forced colors would paint the thumb like its track and an on switch like an
+   off one. */
+@media (forced-colors: active) {
+  .switch-thumb {
+    background: CanvasText;
+  }
+  input[type="checkbox"]:checked + .switch-track {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  input[type="checkbox"]:checked + .switch-track .switch-thumb {
+    background: HighlightText;
+  }
+}
 
 /* In-flight state: the input is disabled while its PATCH runs, or its card is
    still loading, so dim the track and show a progress cursor rather than a
@@ -1452,6 +1488,11 @@ input[type="checkbox"]:checked + .switch-track .switch-thumb {
    would read as the appliance's setting. */
 .is-loading .switch-thumb {
   visibility: hidden;
+}
+/* Its checkbox may be on already: the browser restores it on Back. */
+.is-loading input[type="checkbox"]:checked + .switch-track {
+  background: var(--bg-surface-active);
+  border-color: var(--border-base);
 }
 .switch-control:has(input:disabled),
 .switch-control:has(input[aria-disabled="true"]) {
@@ -1889,6 +1930,14 @@ input[type="checkbox"]:checked + .switch-track .switch-thumb {
   background: var(--accent-cyan);
   border-radius: var(--radius-full);
   transition: width 0.3s ease;
+}
+@media (forced-colors: active) {
+  .progress-bar-bg {
+    outline: 1px solid CanvasText;
+  }
+  .progress-bar-fill {
+    background: Highlight;
+  }
 }
 
 /* Client Table */
@@ -2890,6 +2939,7 @@ dialog::backdrop {
      would otherwise paint the site's colours on a pressed tile under the
      pointer, since forced-color-adjust: none below keeps them unforced. */
   .filter-chip.is-on,
+  .clip-latch-btn.clipped,
   .stat-tile.is-on,
   .stat-tile.is-on:hover {
     border-color: Highlight;
@@ -2902,14 +2952,17 @@ dialog::backdrop {
   /* A pressed control is also filled with the system selection colours, so its
      state still reads while it is focused, when the focus ring replaces the
      inset outline above and only the 1px border would be left. The fill opts
-     out of forcing so it is not flattened again; every colour inside is a
-     system keyword, so it still follows the user's theme. */
+     out of forcing because the browser would paint a page-coloured box behind
+     the text otherwise; every colour inside is a system keyword, so it still
+     follows the user's theme. */
   .filter-chip.is-on,
+  .clip-latch-btn.clipped,
   .stat-tile.is-on,
   .stat-tile.is-on:hover {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+    box-shadow: none;
   }
   .filter-chip.is-on .filter-chip-count,
   .stat-tile.is-on .stat-tile-label,
@@ -2921,6 +2974,7 @@ dialog::backdrop {
     background: HighlightText;
   }
   .filter-chip.is-on:focus-visible,
+  .clip-latch-btn.clipped:focus-visible,
   .stat-tile.is-on:focus-visible {
     outline-color: CanvasText;
   }

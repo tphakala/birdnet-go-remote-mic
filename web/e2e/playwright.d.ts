@@ -19,6 +19,7 @@ export interface Page {
   evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
   evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
   addInitScript<A>(fn: (arg: A) => void, arg?: A): Promise<void>;
+  emulateMedia(options: { colorScheme?: "light" | "dark" }): Promise<void>;
   on(event: "pageerror", listener: (err: Error) => void): void;
   keyboard: { press(key: string): Promise<void>; type(text: string): Promise<void> };
   mouse: { click(x: number, y: number): Promise<void> };
@@ -36,6 +37,7 @@ export interface Browser {
     viewport?: { width: number; height: number };
     colorScheme?: "light" | "dark";
     reducedMotion?: "reduce" | "no-preference";
+    forcedColors?: "active" | "none";
   }): Promise<BrowserContext>;
   close(): Promise<void>;
 }
