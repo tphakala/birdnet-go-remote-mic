@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -54,7 +55,7 @@ func newHandshakeServer(getCert func() (*tls.Certificate, error), config *tls.Co
 	return &handshakeServer{
 		raw:     raw,
 		ln:      newTLSListener(raw, config, testHandshakeTimeout, slots),
-		results: make(chan error, 16),
+		results: make(chan error, runtime.GOMAXPROCS(0)+16),
 	}
 }
 
@@ -70,7 +71,6 @@ func (s *handshakeServer) dial(t *testing.T) (client, server net.Conn) {
 	}
 	go func() {
 		s.results <- server.(*limitedTLSConn).HandshakeContext(t.Context())
-		_ = server.Close()
 	}()
 	t.Cleanup(func() { _ = pipeClient.Close() })
 	return newBufferedConn(t.Context(), pipeClient), server
@@ -127,7 +127,8 @@ func TestHandshakeLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				const slots, clients = 2, 5
+				slots := runtime.GOMAXPROCS(0)
+				clients := slots + 3
 				var computing atomic.Int32
 				proceed := make(chan struct{})
 				compute := func() {
@@ -154,6 +155,8 @@ func TestHandshakeLimit(t *testing.T) {
 					}
 					return cert, nil
 				}, config, slots)
+				// The exported constructor, so that its slot count is pinned too.
+				s.ln = NewTLSListener(s.raw, config, testHandshakeTimeout)
 				for range clients {
 					conn, _ := s.dial(t)
 					go func() {
@@ -254,8 +257,11 @@ func TestQueuedHandshakeExpires(t *testing.T) {
 		}, &tls.Config{}, 1)
 
 		start := time.Now()
-		for range 2 {
-			client, _ := s.dial(t)
+		holder, _ := s.dial(t)
+		queued, _ := s.dial(t)
+		// The timeout counts from here, not from when a hello arrives.
+		time.Sleep(testHandshakeTimeout / 2)
+		for _, client := range []net.Conn{holder, queued} {
 			go func() { _ = clientHandshake(client, 0) }()
 			synctest.Wait()
 		}
@@ -331,6 +337,58 @@ func TestAnsweredHandshakePassesNewOnes(t *testing.T) {
 		close(proceed)
 		if err := <-s.results; err != nil {
 			t.Errorf("last handshake: %v", err)
+		}
+	})
+}
+
+// TestFinishedConnectionTakesNoSlot pins that requests never queue behind
+// handshakes.
+func TestFinishedConnectionTakesNoSlot(t *testing.T) {
+	t.Parallel()
+	cert := handshakeCert(t)
+	synctest.Test(t, func(t *testing.T) {
+		proceed := make(chan struct{})
+		config := &tls.Config{VerifyConnection: func(cs tls.ConnectionState) error {
+			if cs.Version == tls.VersionTLS12 {
+				<-proceed
+			}
+			return nil
+		}}
+		s := newHandshakeServer(func() (*tls.Certificate, error) { return cert, nil }, config, 1)
+
+		conn, server := s.dial(t)
+		client := tls.Client(conn, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // self-signed test cert
+		if err := client.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-s.results; err != nil {
+			t.Fatal(err)
+		}
+		// The second handshake now holds the only slot for answered ones.
+		holder, _ := s.dial(t)
+		go func() { _ = clientHandshake(holder, tls.VersionTLS12) }()
+		synctest.Wait()
+
+		if _, err := client.Write([]byte("x")); err != nil {
+			t.Error(err)
+		}
+		read := make(chan error, 1)
+		go func() {
+			_, err := server.Read(make([]byte, 1))
+			read <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-read:
+			if err != nil {
+				t.Errorf("reading a request: %v", err)
+			}
+		default:
+			t.Error("a finished connection waits for a handshake slot")
+		}
+		close(proceed)
+		if err := <-s.results; err != nil {
+			t.Errorf("slot holder: %v", err)
 		}
 	})
 }
