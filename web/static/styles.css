@@ -136,7 +136,7 @@
      a font size or line-height changes around it.
        tag  non-interactive inline tags and badges
        sm   dense interactive controls (also the WCAG 2.5.8 target-size floor)
-       md   the default: fields, dropdowns, buttons, icon buttons, nav items */
+       md   the default: fields, buttons, icon buttons, nav items */
   --control-h-tag: 24px;
   --control-h-sm: 24px;
   --control-h-md: 32px;
@@ -854,145 +854,6 @@ textarea {
   to { transform: scale(1); }
 }
 
-/* ==================== CUSTOM DROPDOWN COMPONENT ==================== */
-.custom-dropdown {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-}
-
-.dropdown-trigger {
-  background: var(--bg-page);
-  border: 1px solid var(--border-base);
-  border-radius: var(--radius-sm);
-  min-height: var(--control-h-md);
-  padding: 0 12px;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-body);
-  color: var(--text-primary);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  cursor: pointer;
-  user-select: none;
-  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.dropdown-trigger:hover {
-  border-color: var(--border-highlight);
-  background: var(--bg-surface-raised);
-}
-
-.dropdown-trigger:focus,
-.custom-dropdown.open .dropdown-trigger {
-  border-color: var(--border-active);
-}
-/* Keyboard focus ring is the shared outline rule (search "Shared keyboard focus
-   ring"); the border-color above is the active/open affordance only. */
-
-.dropdown-value-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow: hidden;
-}
-
-/* The tag echoed into the closed trigger sits on one text line beside the
-   label, so it drops to the caption scale instead of the full tag height. */
-.dropdown-value-group .tech-tag {
-  min-height: 0;
-  padding: 1px 5px;
-  font-size: var(--font-size-caption);
-  font-weight: 500;
-}
-
-.dropdown-chevron {
-  color: var(--text-muted);
-  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.18s ease;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-}
-
-.custom-dropdown.open .dropdown-chevron {
-  transform: rotate(180deg);
-  /* Decorative; aria-expanded and the open list carry the state. */
-  color: var(--accent-cyan);
-}
-
-.dropdown-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  right: 0;
-  background: var(--bg-surface-raised);
-  border: 1px solid var(--border-base);
-  border-radius: var(--radius-sm);
-  padding: 5px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  box-shadow: var(--shadow-lg);
-  z-index: 200;
-  opacity: 0;
-  transform: translateY(-8px) scale(0.97);
-  pointer-events: none;
-  transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1), transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.custom-dropdown.open .dropdown-menu {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-  pointer-events: auto;
-}
-
-.dropdown-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
-  border-radius: var(--radius-xs);
-  color: var(--text-secondary);
-  font-size: var(--font-size-body);
-  cursor: pointer;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.dropdown-item:hover,
-.dropdown-item.active {
-  /* Background shift only: the old translateX nudged each row's text sideways on
-     hover and keyboard roving, which read as the list jittering. */
-  background: var(--bg-surface-active);
-  color: var(--text-primary);
-}
-
-.dropdown-item.selected {
-  background: var(--accent-cyan-bg);
-  color: var(--accent-cyan-text);
-  font-weight: 600;
-}
-
-.dropdown-item .item-title {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.dropdown-item .item-check {
-  color: var(--accent-cyan-text);
-  opacity: 0;
-  transform: scale(0.5);
-  transition: all 0.18s ease;
-  display: flex;
-  align-items: center;
-}
-
-.dropdown-item.selected .item-check {
-  opacity: 1;
-  transform: scale(1);
-}
-
 /* High Precision VU Meter Section */
 .meter-console {
   display: flex;
@@ -1330,6 +1191,63 @@ textarea {
 textarea.field-input {
   padding: 8px 12px;
   line-height: 1.5;
+}
+
+/* A select keeps the browser's own arrow, which takes the text color, so it
+   follows the theme and forced colors. */
+select.field-input {
+  cursor: pointer;
+}
+/* A browser that draws the list itself paints it on the select's background,
+   where the translucent tint of an invalid field leaves light text on pink. */
+select.field-input option {
+  background: var(--bg-surface);
+}
+
+/* Where the browser can style a select's open list, it takes the header menu's
+   look (.menu-popover, .menu-item); elsewhere the browser's own list opens. Keep
+   ::picker(select) out of selector lists with plain selectors: a browser that
+   does not know it drops the whole rule. */
+@supports (appearance: base-select) {
+  select.field-input {
+    appearance: base-select;
+    align-items: center;
+    /* A long label wraps on a narrow screen, not pushing the arrow out. */
+    white-space: normal;
+  }
+  select.field-input::picker(select) {
+    appearance: base-select;
+    /* As wide as the select, so a long option wraps instead of running off a
+       narrow screen. */
+    max-inline-size: anchor-size(self-inline);
+    margin-block: 6px;
+    padding: 4px;
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-lg);
+  }
+  select.field-input option {
+    min-height: var(--control-h-md);
+    /* With the list's border and padding, the text starts where the closed
+       control's does. The block padding shows only on an option that wraps. */
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    white-space: normal;
+  }
+  select.field-input option + option {
+    margin-block-start: 2px;
+  }
+  select.field-input option:hover,
+  select.field-input option:focus-visible {
+    background: var(--bg-surface-raised);
+  }
+  select.field-input option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    color: var(--accent-cyan-text);
+  }
 }
 
 .field-input:focus {
@@ -1804,7 +1722,6 @@ input[type="checkbox"]:checked + .switch-track .switch-thumb {
    is not), coexists with any :hover box-shadow instead of being clobbered by it,
    and the offset keeps it clear of any fill. Group new outline-ringed controls
    here rather than re-declaring the rule. */
-.dropdown-trigger:focus-visible,
 .channel-checkbox:has(input:focus-visible),
 .toast-dismiss:focus-visible,
 .btn-link:focus-visible,
@@ -1815,6 +1732,7 @@ input[type="checkbox"]:checked + .switch-track .switch-thumb {
 .notif-panel-all:focus-visible,
 .clip-latch-btn:focus-visible,
 .menu-item:focus-visible,
+select.field-input option:focus-visible,
 .license-summary:focus-visible,
 .license-text-summary:focus-visible,
 .license-text:focus-visible,
@@ -3119,10 +3037,6 @@ dialog::backdrop {
 .config-device-card:last-child {
   border-bottom: 0;
   padding-bottom: 0;
-}
-select.field-input {
-  cursor: pointer;
-  appearance: none;
 }
 .form-field[hidden] {
   display: none;

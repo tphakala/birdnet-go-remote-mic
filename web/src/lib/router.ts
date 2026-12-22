@@ -29,6 +29,7 @@ export class Router extends Emitter<{ route: ViewName }> {
 
     const changed = view !== this.currentView;
     this.currentView = view;
+    if (changed) this.closeSelectList();
     this.updateDOM(view);
     this.emit("route", view);
     // A hash route swaps the content without a page load, so a keyboard or screen
@@ -42,6 +43,18 @@ export class Router extends Emitter<{ route: ViewName }> {
       document.getElementById(`view-${view}`)?.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     }
+  }
+
+  // closeSelectList closes a select's open list in the view being left, as Back
+  // from the keyboard leaves it. The list styled with base-select is a popover:
+  // hiding the view only hides it, and it would show again with the view. No
+  // method closes it, but taking its select out of the page does. While such a
+  // list is open, one of its options holds the focus.
+  private closeSelectList(): void {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLOptionElement)) return;
+    const select = active.closest("select");
+    select?.replaceWith(select);
   }
 
   private updateDOM(activeView: ViewName): void {

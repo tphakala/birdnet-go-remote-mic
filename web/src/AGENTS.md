@@ -114,7 +114,7 @@ reconcile:
   progress with `setBusy`/`clearBusy` (aria-disabled plus aria-busy), never by
   toggling `disabled` on a focused control, which drops focus.
 - Ids for `aria-labelledby`/`aria-describedby` come from a module-level
-  sequence counter (see `dropdownSeq`, `chipsSeq`).
+  sequence counter (see `formSeq`, `chipsSeq`).
 - Reuse before adding: `showToast`, `confirmDialog`, `renderLoadError` (load
   failure with Retry) and `clearLoadError` (call it before rewriting or
   removing that container: it drops the alert role and parks focus; only the

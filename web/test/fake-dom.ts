@@ -55,6 +55,11 @@ export class FakeNode {
     return other !== null && (other === this || this.inner?.contains(other) === true);
   }
 
+  // closest finds nothing: no test puts a node in a select.
+  closest(): null {
+    return null;
+  }
+
   focus(options?: FocusOptions): void {
     this.focusCalls.push(options);
     fakeDocument.activeElement = this;

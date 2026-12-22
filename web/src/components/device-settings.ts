@@ -1,5 +1,4 @@
-import { CustomDropdown } from "./custom-dropdown.ts";
-import { button, copyText, h, ICON_COPY, svgIcon, switchControl } from "../lib/ui.ts";
+import { button, copyText, h, ICON_COPY, switchControl } from "../lib/ui.ts";
 import {
   DEVICE_FIELD_LABELS,
   MAX_NAME_LEN,
@@ -17,11 +16,6 @@ import { store } from "../lib/store.ts";
 import { sentence } from "../lib/text.ts";
 import type { DeviceConfig, StreamMode } from "../lib/types.ts";
 
-const CHEVRON =
-  svgIcon('<path d="m6 9 6 6 6-6"></path>', 14);
-const CHECK =
-  svgIcon('<polyline points="20 6 9 17 4 12"></polyline>', 14, 2.5);
-
 // Standard ALSA capture rates offered for PCM when the device's own supported
 // set is unknown (device unavailable at startup). Opus is always locked to
 // 48000. When the backend reports supportedRates for the device, those win.
@@ -29,7 +23,7 @@ const CHECK =
 const STANDARD_RATES = [16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 256000, 384000];
 
 const MIN_BITRATE = 64000;
-const BITRATE_OPTIONS: DropdownOption[] = [
+const BITRATE_OPTIONS: SelectOption[] = [
   { val: "64000", label: "64 kbps" },
   { val: "96000", label: "96 kbps" },
   { val: "128000", label: "128 kbps" },
@@ -40,11 +34,9 @@ const BITRATE_OPTIONS: DropdownOption[] = [
   { val: "448000", label: "448 kbps" },
 ];
 
-export interface DropdownOption {
+interface SelectOption {
   val: string;
   label: string;
-  tag?: string;
-  tagClass?: string;
 }
 
 // Hardware facts the backend reports for a device (from GET /devices). All are
@@ -82,7 +74,6 @@ let formSeq = 0;
  */
 export class DeviceSettingsForm {
   readonly element: HTMLElement;
-  private dropdowns: CustomDropdown[] = [];
   private nameEl!: HTMLInputElement;
   private nameErr!: HTMLElement;
   private pathEl!: HTMLInputElement;
@@ -91,30 +82,25 @@ export class DeviceSettingsForm {
   private chErr!: HTMLElement;
   private chHint!: HTMLElement;
   private channelsGroup!: HTMLElement;
-  private rateHidden!: HTMLInputElement;
+  private rateEl!: HTMLSelectElement;
   // channelBoxes are the per-channel selection checkboxes (Ch1..ChN), in channel
   // order. The stream carries the checked channels; their 1-based numbers are the
   // config's channels array.
   private channelBoxes: HTMLInputElement[] = [];
-  private bitrateHidden!: HTMLInputElement;
-  private bitrateDrop!: CustomDropdown;
+  private bitrateEl!: HTMLSelectElement;
   // bitrateFollows is true while the bitrate is the per-channel default, so a
   // change to the channel count moves it along (128 kbps mono, 256 kbps
-  // stereo). Picking a bitrate by hand turns it off. settingBitrate marks the
-  // form's own select() calls, which fire the same change event as a pick.
+  // stereo). Picking another bitrate by hand turns it off.
   private bitrateFollows = false;
-  private settingBitrate = false;
-  private modeHidden!: HTMLInputElement;
+  private modeEl!: HTMLSelectElement;
   private bitrateField!: HTMLElement;
   private quietAlertEl!: HTMLInputElement;
-  private rateDrop!: CustomDropdown;
   private device: DeviceConfig;
   private hardware: DeviceHardware;
   private onDirty: () => void;
   private display: DisplayPrefs;
   // The "hide inactive channels" switch, when the device has more than one channel.
   private hideInput: HTMLInputElement | null = null;
-  private ready = false;
   // loadCoercion is set when opening the form silently downgraded the saved codec
   // because the hardware no longer supports it, so the caller can tell the
   // operator instead of the change appearing to happen on its own.
@@ -127,7 +113,6 @@ export class DeviceSettingsForm {
     this.display = display;
     this.element = h("div", { class: "device-settings" });
     this.build();
-    this.ready = true;
   }
 
   private build(): void {
@@ -152,8 +137,8 @@ export class DeviceSettingsForm {
     // hardware that cannot do 48 kHz), and pick() then coerces it to PCM.
     // The channel group's caption and accessible name must describe this
     // resolved mode, not the saved one, or they would claim "Opus streams one
-    // or two channels" while the mode dropdown is actually showing PCM. Computed
-    // once and reused where the mode dropdown is built below.
+    // or two channels" while the mode select is actually showing PCM. Computed
+    // once and reused where the mode select is built below.
     const modeOpts = this.modeOptions();
     // pick() returns one of modeOpts' values ("opus" or "pcm"), so it is always
     // a valid StreamMode.
@@ -171,19 +156,20 @@ export class DeviceSettingsForm {
     this.buildIdentity(grid, uid);
 
     // Rate
-    const rateField = h("div", { class: "form-field" });
-    rateField.appendChild(this.label(DEVICE_FIELD_LABELS.rate));
+    const rateId = `set-${uid}-rate`;
     const rateOpts = this.rateOptions(d.rate);
-    const rate = this.buildDropdown(DEVICE_FIELD_LABELS.rate, rateOpts, this.pick(rateOpts, String(d.rate)));
-    this.rateHidden = rate.hidden;
-    this.rateDrop = rate.dropdown;
-    rateField.appendChild(rate.container);
-    this.rateErr = this.error(`set-${uid}-rate-err`);
-    rateField.appendChild(this.rateErr);
-    const rateHint = this.hint(this.rateHint(), `set-${uid}-rate-hint`);
-    rateField.appendChild(rateHint);
-    this.describe(rate.container, this.rateErr.id, rateHint.id);
-    grid.appendChild(rateField);
+    const rate = this.selectField(grid, rateId, DEVICE_FIELD_LABELS.rate, rateOpts, this.pick(rateOpts, String(d.rate)));
+    this.rateEl = rate.select;
+    this.rateErr = this.error(`${rateId}-err`);
+    const rateHint = this.hint(this.rateHint(), `${rateId}-hint`);
+    rate.field.append(this.rateErr, rateHint);
+    this.rateEl.setAttribute("aria-describedby", `${this.rateErr.id} ${rateHint.id}`);
+    // Validate on a rate change, so picking a non-48 kHz rate in Opus mode shows
+    // the "switch to PCM" guidance at once rather than on save.
+    this.rateEl.addEventListener("change", () => {
+      this.validate();
+      this.onDirty();
+    });
 
     // Channels: a per-channel selection built from the device's probed channel
     // capability. The operator picks which capture channels the stream carries;
@@ -260,11 +246,9 @@ export class DeviceSettingsForm {
     // Mode: Opus is offered only when the device can do 48 kHz (Opus is a 48 kHz
     // codec, mono or stereo). On a device that cannot, only PCM L16 is offered and
     // a saved opus mode is coerced to pcm so the form is never in an unsaveable state.
-    const modeField = h("div", { class: "form-field" });
-    modeField.appendChild(this.label(DEVICE_FIELD_LABELS.mode));
-    const mode = this.buildDropdown(DEVICE_FIELD_LABELS.mode, modeOpts, modeInitial);
-    this.modeHidden = mode.hidden;
-    modeField.appendChild(mode.container);
+    const modeId = `set-${uid}-mode`;
+    const mode = this.selectField(grid, modeId, DEVICE_FIELD_LABELS.mode, modeOpts, modeInitial);
+    this.modeEl = mode.select;
     const opusOffered = modeOpts.some((o) => o.val === "opus");
     // The saved config asked for Opus but the hardware can no longer satisfy it
     // (no 48 kHz), so the form opened on PCM. Record it so the operator is
@@ -276,22 +260,19 @@ export class DeviceSettingsForm {
       // persist a rate the device cannot open.
       const rates = this.hardware.supportedRates;
       if (rates && rates.length && !rates.includes(d.rate)) {
-        this.rateDrop.select(String(rates[0]));
+        this.rateEl.value = String(rates[0]);
       }
     }
     const modeHint = this.hint(
       opusOffered
         ? "Opus is 48 kHz (mono or stereo); PCM L16 is raw and supports ultrasonic rates."
         : "PCM L16 is raw and supports ultrasonic rates. Opus needs 48 kHz, which this device does not support.",
-      `set-${uid}-mode-hint`,
+      `${modeId}-hint`,
     );
-    modeField.appendChild(modeHint);
-    this.describe(mode.container, modeHint.id);
-    grid.appendChild(modeField);
+    mode.field.appendChild(modeHint);
+    this.modeEl.setAttribute("aria-describedby", modeHint.id);
 
     // Bitrate
-    this.bitrateField = h("div", { class: "form-field" });
-    this.bitrateField.appendChild(this.label(DEVICE_FIELD_LABELS.bitrate));
     // An unset bitrate (absent or 0) is the per-channel default, and so is a
     // saved value that equals it: both keep following the channel count. Opus
     // carries at most two channels, so the default is seeded from at most two
@@ -299,21 +280,21 @@ export class DeviceSettingsForm {
     const defaultRate = defaultOpusBitrate(Math.min(2, d.channels.length));
     const saved = d.opus?.bitrate || defaultRate;
     this.bitrateFollows = bitrateFollowsDefault(d.opus?.bitrate, d.channels.length);
-    const bitrate = this.buildDropdown(DEVICE_FIELD_LABELS.bitrate, this.bitrateOptions(saved), this.selectedBitrate(saved));
-    this.bitrateHidden = bitrate.hidden;
-    this.bitrateDrop = bitrate.dropdown;
-    this.bitrateHidden.addEventListener("change", () => {
-      if (this.ready && !this.settingBitrate) this.bitrateFollows = false;
+    const bitrateId = `set-${uid}-bitrate`;
+    const bitrate = this.selectField(grid, bitrateId, DEVICE_FIELD_LABELS.bitrate, this.bitrateOptions(saved), this.selectedBitrate(saved));
+    this.bitrateField = bitrate.field;
+    this.bitrateEl = bitrate.select;
+    this.bitrateEl.addEventListener("change", () => {
+      this.bitrateFollows = false;
+      this.onDirty();
     });
-    this.bitrateField.appendChild(bitrate.container);
     const bitrateHint = this.hint(
       "Target bitrate for the Opus encoder. Defaults to 128 kbps per channel (128 kbps mono, 256 kbps stereo).",
-      `set-${uid}-bitrate-hint`,
+      `${bitrateId}-hint`,
     );
     this.bitrateField.appendChild(bitrateHint);
-    this.describe(bitrate.container, bitrateHint.id);
+    this.bitrateEl.setAttribute("aria-describedby", bitrateHint.id);
     this.bitrateField.hidden = modeInitial !== "opus";
-    grid.appendChild(this.bitrateField);
 
     // Very-quiet alert opt-out. Defaults on (quietAlert absent means true); turn
     // it off for a device expected to be silent for long stretches (a bat mic by
@@ -332,9 +313,7 @@ export class DeviceSettingsForm {
       describedBy: quietHintId,
     });
     this.quietAlertEl = quietSwitch.input;
-    this.quietAlertEl.addEventListener("change", () => {
-      if (this.ready) this.onDirty();
-    });
+    this.quietAlertEl.addEventListener("change", () => this.onDirty());
     quietField.appendChild(quietSwitch.el);
     quietField.appendChild(this.hint(
       "On by default. Turn off for a device expected to be silent for long stretches; the no-signal and clipping alerts still apply.",
@@ -344,12 +323,12 @@ export class DeviceSettingsForm {
 
     this.element.appendChild(grid);
 
-    this.modeHidden.addEventListener("change", () => {
-      const isOpus = this.modeHidden.value === "opus";
+    this.modeEl.addEventListener("change", () => {
+      const isOpus = this.modeEl.value === "opus";
       this.bitrateField.hidden = !isOpus;
-      this.applyChannelMode(this.modeHidden.value as StreamMode);
+      this.applyChannelMode(this.modeEl.value as StreamMode);
       if (isOpus) {
-        this.rateDrop.select("48000");
+        this.rateEl.value = "48000";
         // Cap the selection at two channels on entering Opus (Opus takes one or
         // two): keep a valid stereo pair, drop any extra, and fall back to Ch1
         // when nothing is selected so the form is never left in an unsaveable
@@ -359,21 +338,12 @@ export class DeviceSettingsForm {
         this.syncDefaultBitrate();
       }
       this.validate();
-    });
-    // Validate on a rate change too, so picking a non-48 kHz rate in Opus mode
-    // shows the "switch to PCM" guidance at once rather than on save.
-    this.rateHidden.addEventListener("change", () => {
-      if (this.ready) this.validate();
+      this.onDirty();
     });
 
     if (noteId) {
-      for (const el of [
-        this.pathEl,
-        this.channelsGroup,
-        mode.container.querySelector(".dropdown-trigger"),
-        bitrate.container.querySelector(".dropdown-trigger"),
-      ]) {
-        if (el) el.setAttribute("aria-describedby", `${el.getAttribute("aria-describedby") ?? ""} ${noteId}`.trim());
+      for (const el of [this.pathEl, this.channelsGroup, this.modeEl, this.bitrateEl]) {
+        el.setAttribute("aria-describedby", `${el.getAttribute("aria-describedby") ?? ""} ${noteId}`.trim());
       }
     }
   }
@@ -416,29 +386,16 @@ export class DeviceSettingsForm {
   // syncDefaultBitrate moves the Opus bitrate to the default for the selected
   // channel count while it is still following the default. It is a no-op outside
   // Opus mode: in PCM the bitrate control is hidden and a >2 channel count would
-  // otherwise pick a value the dropdown does not carry, deselecting every option.
+  // otherwise pick a value the select does not carry, leaving it blank.
   private syncDefaultBitrate(): void {
-    if (this.modeHidden.value !== "opus") return;
-    if (!this.bitrateFollows) return;
-    const want = String(defaultOpusBitrate(this.selectedChannels().length));
-    if (this.bitrateHidden.value === want) return;
-    this.settingBitrate = true;
-    try {
-      this.bitrateDrop.select(want);
-    } finally {
-      this.settingBitrate = false;
-    }
+    if (this.modeEl.value !== "opus" || !this.bitrateFollows) return;
+    this.bitrateEl.value = String(defaultOpusBitrate(this.selectedChannels().length));
   }
 
   // setHideInactive shows a "hide inactive channels" value changed outside the
   // form (in another tab), without reporting it back through the callback.
   public setHideInactive(hide: boolean): void {
     if (this.hideInput && this.hideInput.checked !== hide) this.hideInput.checked = hide;
-  }
-
-  public destroy(): void {
-    for (const dropdown of this.dropdowns) dropdown.destroy();
-    this.dropdowns = [];
   }
 
   // loadNotice returns a message when opening the form silently coerced an
@@ -451,19 +408,16 @@ export class DeviceSettingsForm {
   // focusFirstInvalid moves keyboard focus to the first field validate() flagged
   // invalid, so a rejected save lands the user on what needs fixing rather than
   // leaving focus on the Save button. It targets the field's focusable control: a
-  // text input, a dropdown trigger, or the first channel checkbox.
+  // text input, a select, or the first channel checkbox.
   public focusFirstInvalid(): void {
     const field = this.element.querySelector<HTMLElement>(".form-field.invalid");
     if (!field) return;
-    const target = field.querySelector<HTMLElement>(
-      'input:not([type="hidden"]):not(.visually-hidden), .dropdown-trigger',
-    );
-    target?.focus();
+    field.querySelector<HTMLElement>("input:not(.visually-hidden), select")?.focus();
   }
 
   public validate(): boolean {
-    const mode = this.modeHidden.value as StreamMode;
-    const rate = Number(this.rateHidden.value);
+    const mode = this.modeEl.value as StreamMode;
+    const rate = Number(this.rateEl.value);
     const channels = this.selectedChannels();
     let ok = true;
     const name = this.nameEl.value.trim();
@@ -491,9 +445,8 @@ export class DeviceSettingsForm {
       rateOk = rate === 48000;
       rateMsg = "Another stream of this device is Opus, which runs at 48000 Hz only, and the sample rate applies to every stream.";
     }
-    ok = this.markControl(this.rateErr, rateOk, rateMsg) && ok;
-    ok = this.markControl(this.chErr, chOk, chMsg) && ok;
-    this.channelsGroup.setAttribute("aria-invalid", String(!chOk));
+    ok = this.mark(this.rateEl, this.rateErr, rateOk, rateMsg) && ok;
+    ok = this.mark(this.channelsGroup, this.chErr, chOk, chMsg) && ok;
     return ok;
   }
 
@@ -513,11 +466,10 @@ export class DeviceSettingsForm {
         this.mark(this.pathEl, this.pathErr, false, text);
         break;
       case "rate":
-        this.markControl(this.rateErr, false, text);
+        this.mark(this.rateEl, this.rateErr, false, text);
         break;
       case "channels":
-        this.markControl(this.chErr, false, text);
-        this.channelsGroup.setAttribute("aria-invalid", "true");
+        this.mark(this.channelsGroup, this.chErr, false, text);
         break;
       default:
         return false;
@@ -526,24 +478,14 @@ export class DeviceSettingsForm {
     return true;
   }
 
-  // markControl toggles the invalid state on a dropdown field (which has no text
-  // input to carry aria-invalid) and writes the failed rule into its error
-  // element, so a codec-constraint failure highlights the actual field.
-  private markControl(error: HTMLElement, ok: boolean, message: string): boolean {
-    const field = error.closest(".form-field");
-    field?.classList.toggle("invalid", !ok);
-    error.textContent = ok ? "" : message;
-    return ok;
-  }
-
   public collect(): DeviceConfig {
-    const mode = this.modeHidden.value as StreamMode;
+    const mode = this.modeEl.value as StreamMode;
     const dev: DeviceConfig = {
       name: this.nameEl.value.trim(),
       device: this.device.device,
       path: this.pathEl.value.trim(),
       mode,
-      rate: Number(this.rateHidden.value),
+      rate: Number(this.rateEl.value),
       channels: this.selectedChannels(),
       format: this.device.format || "s16",
       // Preserve the streaming enable/disable flag: this form does not edit it,
@@ -558,7 +500,7 @@ export class DeviceSettingsForm {
       // While the bitrate is still following the channel-count default, persist 0
       // so the server applies its own default (OpusDefaultBitrate) rather than
       // freezing today's number; a value the operator picked is sent as chosen.
-      dev.opus = { bitrate: this.bitrateFollows ? 0 : Number(this.bitrateHidden.value) || 0 };
+      dev.opus = { bitrate: this.bitrateFollows ? 0 : Number(this.bitrateEl.value) || 0 };
     } else if (this.device.opus) {
       // Preserve a saved Opus bitrate when the mode is not Opus (e.g. it was
       // coerced to PCM because the device cannot do 48 kHz), so a temporary
@@ -576,56 +518,19 @@ export class DeviceSettingsForm {
     grid.appendChild(h("div", { class: "form-group-title" }, text));
   }
 
-  private buildDropdown(
-    ariaLabel: string, options: DropdownOption[], selected: string
-  ): { container: HTMLElement; hidden: HTMLInputElement; dropdown: CustomDropdown } {
-    const container = h("div", { class: "custom-dropdown" });
-    container.dataset.value = selected;
-    const hidden = document.createElement("input");
-    hidden.type = "hidden";
-    hidden.value = selected;
-    container.appendChild(hidden);
-
-    const trigger = h("div", { class: "dropdown-trigger" });
-    trigger.tabIndex = 0;
-    trigger.setAttribute("role", "combobox");
-    trigger.setAttribute("aria-expanded", "false");
-    trigger.setAttribute("aria-haspopup", "listbox");
-    trigger.setAttribute("aria-label", ariaLabel);
-    trigger.appendChild(h("div", { class: "dropdown-value-group" }));
-    const chevron = h("span", { class: "dropdown-chevron" });
-    chevron.innerHTML = CHEVRON;
-    trigger.appendChild(chevron);
-    container.appendChild(trigger);
-
-    const menu = h("div", { class: "dropdown-menu" });
-    menu.setAttribute("role", "listbox");
-    menu.setAttribute("aria-label", ariaLabel);
-    for (const opt of options) {
-      const item = h("div", { class: "dropdown-item" });
-      item.dataset.val = opt.val;
-      if (opt.tag) item.dataset.tag = opt.tag;
-      if (opt.tagClass) item.dataset.tagClass = opt.tagClass;
-      item.dataset.label = opt.label;
-      item.setAttribute("role", "option");
-      item.setAttribute("aria-selected", String(opt.val === selected));
-      if (opt.val === selected) item.classList.add("selected");
-      const titleWrap = h("div", { class: "item-title" });
-      titleWrap.appendChild(h("span", opt.label));
-      item.appendChild(titleWrap);
-      const check = h("span", { class: "item-check" });
-      check.innerHTML = CHECK;
-      item.appendChild(check);
-      menu.appendChild(item);
-    }
-    container.appendChild(menu);
-
-    const dropdown = new CustomDropdown(container, () => {
-      if (this.ready) this.onDirty();
-    });
-    dropdown.select(selected);
-    this.dropdowns.push(dropdown);
-    return { container, hidden, dropdown };
+  // selectField appends a field holding a labelled native select that shows
+  // selected. The caller appends the hint, and an error line where the field has
+  // one, and points aria-describedby at them.
+  private selectField(
+    grid: HTMLElement, id: string, labelText: string, options: SelectOption[], selected: string
+  ): { field: HTMLElement; select: HTMLSelectElement } {
+    const select = h("select", { class: "field-input", id }, ...options.map((o) => h("option", { value: o.val }, o.label)));
+    select.value = selected;
+    const label = this.label(labelText);
+    label.setAttribute("for", id);
+    const field = h("div", { class: "form-field" }, label, select);
+    grid.appendChild(field);
+    return { field, select };
   }
 
   private field(
@@ -647,10 +552,8 @@ export class DeviceSettingsForm {
     // comment claims this).
     input.setAttribute("aria-describedby", `${errId} ${hintId}`);
     input.addEventListener("input", () => {
-      if (this.ready) {
-        this.validate();
-        this.onDirty();
-      }
+      this.validate();
+      this.onDirty();
     });
     field.appendChild(input);
     const error = this.error(errId);
@@ -666,13 +569,6 @@ export class DeviceSettingsForm {
 
   private hint(text: string, id?: string): HTMLElement {
     return h("span", { class: "field-hint", id }, text);
-  }
-
-  // describe points a dropdown's trigger (its focusable, announced element) at
-  // the given description ids, so the hint and error text are read out with the
-  // control rather than being bare, unassociated captions.
-  private describe(container: HTMLElement, ...ids: string[]): void {
-    container.querySelector(".dropdown-trigger")?.setAttribute("aria-describedby", ids.join(" "));
   }
 
   // channelHint is the caption under the channel group for the given mode. In
@@ -710,7 +606,8 @@ export class DeviceSettingsForm {
 
   // mark toggles the field's invalid state: the red border/message via the
   // .invalid class on the form-field, the specific rule text in the .field-error
-  // element, and aria-invalid on the input so a screen reader announces it.
+  // element, and aria-invalid on the control (an input, a select, or the channel
+  // group) so a screen reader announces it.
   private mark(input: HTMLElement, error: HTMLElement, ok: boolean, message: string): boolean {
     const field = input.closest(".form-field");
     field?.classList.toggle("invalid", !ok);
@@ -736,12 +633,12 @@ export class DeviceSettingsForm {
   // only when the device supports 48 kHz. Gating Opus here prevents offering
   // a mode the hardware cannot satisfy (which would force an unsupported 48 kHz
   // and be rejected at open).
-  private modeOptions(): DropdownOption[] {
-    const opts: DropdownOption[] = [];
+  private modeOptions(): SelectOption[] {
+    const opts: SelectOption[] = [];
     if (this.opusSupported()) {
-      opts.push({ val: "opus", label: "Opus (Compressed, 48 kHz)", tag: "OPUS", tagClass: "highlight" });
+      opts.push({ val: "opus", label: "Opus (Compressed, 48 kHz)" });
     }
-    opts.push({ val: "pcm", label: "PCM L16 (Uncompressed Raw)", tag: "PCM L16", tagClass: "ultrasonic" });
+    opts.push({ val: "pcm", label: "PCM L16 (Uncompressed Raw)" });
     return opts;
   }
 
@@ -775,7 +672,7 @@ export class DeviceSettingsForm {
       box.checked = want.has(ch);
       box.setAttribute("aria-label", `Channel ${ch}`);
       box.addEventListener("change", () => {
-        const isOpus = this.modeHidden?.value === "opus";
+        const isOpus = this.modeEl.value === "opus";
         if (isOpus && box.checked) {
           // Opus carries one or two channels: cap the selection at two. When a
           // further box is checked, clear the lowest-numbered of the other checked
@@ -797,7 +694,7 @@ export class DeviceSettingsForm {
           return;
         }
         this.syncDefaultBitrate();
-        if (this.ready) this.onDirty();
+        this.onDirty();
         this.validate();
       });
       wrap.appendChild(box);
@@ -823,17 +720,17 @@ export class DeviceSettingsForm {
   }
 
   // pick returns want if it is one of options, else the first option's value, so
-  // a dropdown whose saved value is no longer offered (an Opus mode or a stereo
+  // a select whose saved value is no longer offered (an Opus mode or a stereo
   // count the device cannot do) lands on a valid selection instead of blank.
-  private pick(options: DropdownOption[], want: string): string {
+  private pick(options: SelectOption[], want: string): string {
     return options.some((o) => o.val === want) ? want : (options[0]?.val ?? want);
   }
 
-  private rateOptions(current: number): DropdownOption[] {
+  private rateOptions(current: number): SelectOption[] {
     const probed = this.hardware.supportedRates;
     if (probed?.length) {
       // The probed set is authoritative here, exactly as channelOptions treats
-      // supportedChannels: constrain the dropdown to rates the device can actually
+      // supportedChannels: constrain the select to rates the device can actually
       // open, and do NOT re-add a saved value the probe rejects (a stale rate is
       // steered back to a valid one by the pick() on the initial selection). 48000
       // needs no forced re-add: the Opus mode-change snaps the rate to 48000, but
@@ -857,7 +754,7 @@ export class DeviceSettingsForm {
     return this.hardware.supportedRates?.length ? base : base + " Showing common rates (device set unavailable).";
   }
 
-  private bitrateOptions(current: number): DropdownOption[] {
+  private bitrateOptions(current: number): SelectOption[] {
     if (current > MIN_BITRATE && !BITRATE_OPTIONS.some((o) => o.val === String(current))) {
       return [...BITRATE_OPTIONS, { val: String(current), label: `${Math.round(current / 1000)} kbps` }]
         .sort((a, b) => Number(a.val) - Number(b.val));

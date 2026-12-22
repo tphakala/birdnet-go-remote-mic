@@ -194,12 +194,12 @@ const PAIRS: Pair[] = [
   { what: "danger button label (hover)", fg: "--btn-danger-fg", bg: ["--btn-danger-bg-hover"], min: AA },
 
   // Body copy on each of the three opaque grounds.
-  { what: "primary text on a card", fg: "--text-primary", bg: ["--bg-surface"], min: AA },
+  { what: "primary text on a card (and a select's open list)", fg: "--text-primary", bg: ["--bg-surface"], min: AA },
   { what: "primary text on the page (About system details)", fg: "--text-primary", bg: ["--bg-page"], min: AA },
   { what: "primary text on the app ground", fg: "--text-primary", bg: ["--bg-app"], min: AA },
   { what: "secondary text on a card (and the menu item icon)", fg: "--text-secondary", bg: ["--bg-surface"], min: SMALL_TEXT },
   { what: "secondary text on a raised card", fg: "--text-secondary", bg: ["--bg-surface-raised"], min: SMALL_TEXT },
-  { what: "primary text on a raised card (hovered menu item, inline code, toast message)", fg: "--text-primary", bg: ["--bg-surface-raised"], min: AA },
+  { what: "primary text on a raised card (hovered menu item or select option, inline code, toast message)", fg: "--text-primary", bg: ["--bg-surface-raised"], min: AA },
   { what: "secondary text on the app ground", fg: "--text-secondary", bg: ["--bg-app"], min: SMALL_TEXT },
 
   // Muted text is the 12px label size and the 11px meter scale, so it is the
@@ -222,12 +222,12 @@ const PAIRS: Pair[] = [
   { what: "crit badge label", fg: "--signal-crit-text", bg: ["--bg-surface", "--signal-crit-bg"], min: AA },
   { what: "crit label on a raised card", fg: "--signal-crit-text", bg: ["--bg-surface-raised", "--signal-crit-bg"], min: AA },
 
-  // Accent used as text: the highlighted tech tag and the dropdown's selected
-  // value. The raised card is the worse of the two grounds.
+  // Accent used as text: the highlighted tech tag. The raised card is the worse
+  // of the two grounds.
   // The login/confirm modal status line is the same pair.
   { what: "accent tag label (and modal status text)", fg: "--accent-cyan-text", bg: ["--bg-surface", "--accent-cyan-bg"], min: AA },
   { what: "accent tag label on a raised card", fg: "--accent-cyan-text", bg: ["--bg-surface-raised", "--accent-cyan-bg"], min: AA },
-  { what: "accent label on a card (license disclosure link, update headline)", fg: "--accent-cyan-text", bg: ["--bg-surface"], min: AA },
+  { what: "accent label on a card (license disclosure link, update headline, select check mark)", fg: "--accent-cyan-text", bg: ["--bg-surface"], min: AA },
 
   // The ultrasonic (PCM L16) tag, same shape as the accent tag.
   { what: "ultrasonic tag label", fg: "--ultrasonic-text", bg: ["--bg-surface", "--ultrasonic-bg"], min: AA },
@@ -263,7 +263,7 @@ const PAIRS: Pair[] = [
   // Menu button popover (the header theme menu): the item icons and the
   // hovered or focused item's label reuse pairs above; the accent check mark
   // marks the chosen one.
-  { what: "menu check mark (hover)", fg: "--accent-cyan-text", bg: ["--bg-surface-raised"], min: AA_NON_TEXT },
+  { what: "menu and select check mark (hover)", fg: "--accent-cyan-text", bg: ["--bg-surface-raised"], min: AA_NON_TEXT },
 
   // About page: license texts sit on the page ground inside a card (the system
   // details, file names, inline code and disclosure link reuse pairs above).
@@ -310,7 +310,6 @@ const PAINTS_ACCENT = /(?:^|[;{\s])color\s*:\s*var\(--accent-cyan\)/;
 const DECORATIVE = new Map<string, string>([
   [".brand-icon", "the logo beside the brand name"],
   [".nav-item:hover svg", "hover tint on a tab icon; the tab label carries the meaning"],
-  [".custom-dropdown.open .dropdown-chevron", "open chevron; aria-expanded and the open list carry the state"],
 ]);
 
 const css = readFileSync(STYLES, "utf8");

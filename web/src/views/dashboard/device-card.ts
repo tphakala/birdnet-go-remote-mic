@@ -8,7 +8,7 @@ import { hideInactiveKey, readBoolPref, writeBoolPref } from "../../lib/prefs.ts
 import { store } from "../../lib/store.ts";
 import { deviceIdTitle } from "../../lib/text.ts";
 import type { Device, DeviceConfig } from "../../lib/types.ts";
-import { announce, clearBusy, deviceStateBadge, focusOnOrDropped, h, holdsFocus, ICON_COPY, iconSpan, modeLabel, reportClipboardFailure, setAttr, setBusy, setHidden, setText, showUnconfirmed, svgIcon, switchControl, writeToClipboard } from "../../lib/ui.ts";
+import { announce, clearBusy, deviceStateBadge, focusHolder, focusOnOrDropped, h, holdsFocus, ICON_COPY, iconSpan, modeLabel, reportClipboardFailure, setAttr, setBusy, setHidden, setText, showUnconfirmed, svgIcon, switchControl, writeToClipboard } from "../../lib/ui.ts";
 import { apiErrorToast, type ConfigQueue, STALE_BASE_TEXT } from "./config-queue.ts";
 import { MeterConsole } from "./meter-console.ts";
 import { SettingsPanel } from "./settings-panel.ts";
@@ -262,7 +262,6 @@ export class DeviceCard {
   // destroy takes the card off the page and its meters off the frame loop.
   public destroy(): void {
     this.p.live?.meterConsole.destroy();
-    this.panel.destroy();
     this.p.article.remove();
   }
 
@@ -555,7 +554,7 @@ export class DeviceCard {
   private captureFocus(): { el?: HTMLElement; key?: string } | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || !this.p.article.contains(active)) return null;
-    if (this.panel.el.contains(active)) return { el: active };
+    if (this.panel.el.contains(active)) return { el: focusHolder(active) };
     const key = active.dataset.focus;
     return key ? { key } : null;
   }

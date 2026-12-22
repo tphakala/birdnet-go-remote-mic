@@ -386,10 +386,10 @@ export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 // nothing moves, so keyboard focus and a screen reader's position inside a
 // node survive the render. A node that does move keeps them too through
 // Element.moveBefore; without it (Safari) insertBefore detaches the node and
-// drops a focus inside it to the body, so the focus is given back, without
-// scrolling, as moveBefore does not scroll either. It walks element siblings
-// from the first, so a child it does not manage (a placeholder) ends up after
-// the managed ones.
+// drops a focus inside it to the body, so the focus is given back (to
+// focusHolder's element), without scrolling, as moveBefore does not scroll
+// either. It walks element siblings from the first, so a child it does not
+// manage (a placeholder) ends up after the managed ones.
 export function orderChildren(parent: Element, nodes: Iterable<Element>): void {
   let prev: Element | null = null;
   for (const node of nodes) {
@@ -400,11 +400,18 @@ export function orderChildren(parent: Element, nodes: Iterable<Element>): void {
       else {
         const active = parent.ownerDocument.activeElement as HTMLElement | null;
         parent.insertBefore(node, target);
-        if (node.contains(active)) active?.focus({ preventScroll: true });
+        if (active && node.contains(active)) focusHolder(active).focus({ preventScroll: true });
       }
     }
     prev = node;
   }
+}
+
+// focusHolder is the element to give focus back to after a move detached el,
+// which held it: el itself, or its select when el is an option. An option holds
+// focus only in an open base-select list, and the move closes that list.
+export function focusHolder(el: HTMLElement): HTMLElement {
+  return el.closest("select") ?? el;
 }
 
 // part finds an element of a card's static markup by id, looking only inside
