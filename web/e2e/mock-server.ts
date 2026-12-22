@@ -467,6 +467,7 @@ export interface AvailableEdit {
 export interface DevicesEdit {
   reverse?: boolean;
   unplugged?: boolean;
+  supportedRates?: number[];
   supportedChannels?: number[];
 }
 
@@ -485,9 +486,14 @@ export interface MockServer {
   editAvailable(edit?: AvailableEdit): void;
   // editDevices changes the devices the way a poll would find them changed
   // (listed in reverse order, as after a config change; every one unplugged, or
-  // on hardware with other channels), until it is called again; no argument puts
+  // on hardware with other rates or channels), until it is called again; no argument puts
   // the fixture back.
   editDevices(edit?: DevicesEdit): void;
+  // patchedDevices returns the devices the last PATCH /config sent.
+  patchedDevices(): DeviceConfig[];
+  // refuseConfig makes PATCH /config answer 422 with problem, until it is called
+  // again without one.
+  refuseConfig(problem?: { field: string; reason: string }): void;
   // requireAuth makes every API request except /api/v1/healthz answer 401, as
   // an appliance with an access token does for a client without it, until it is
   // called with false.
@@ -541,6 +547,9 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
   let available: AvailableDevice[] = AVAILABLE;
   // What GET /devices answers: the fixture, or an edited copy.
   let devices: Device[] = DEVICES;
+  // The devices of the last PATCH /config, and the problem to refuse one with.
+  let patched: DeviceConfig[] = [];
+  let refusal: { field: string; reason: string } | undefined;
   // Whether the API answers 401, as it does without a valid access token.
   let authRequired = false;
   // The update phase GET /system reports.
@@ -600,7 +609,12 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
       // Mutations answer with a plausible success and change nothing, so every
       // page of the sweep starts from the same state.
       case "PATCH /config": {
-        await readBody(req);
+        const sent = JSON.parse(await readBody(req)) as Partial<Config>;
+        patched = sent.devices ?? [];
+        if (refusal) {
+          res.writeHead(422, { "Content-Type": "application/problem+json" });
+          return void res.end(JSON.stringify({ title: "Unprocessable Entity", status: 422, errors: [refusal] }));
+        }
         const result: ConfigUpdateResult = { config: CONFIG, restartRequired: false };
         return sendJSON(res, 200, result);
       }
@@ -737,6 +751,10 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
     failPaths,
     editAvailable,
     editDevices,
+    patchedDevices: () => patched,
+    refuseConfig: (problem) => {
+      refusal = problem;
+    },
     requireAuth,
     setUpdatePhase,
     close(): Promise<void> {

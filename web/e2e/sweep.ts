@@ -17,9 +17,12 @@
 //     the card shows the new text (also once);
 //   - the focus in a device card's settings form while the card moves or is
 //     rebuilt, with Element.moveBefore and, as in Safari, without it, and that
-//     a rebuild leaves the focused field in the window (also once);
+//     a rebuild leaves the focused field in the window, and that a focused
+//     control of the card itself keeps its focus or hands it to Settings (also
+//     once);
 //   - the settings form's selects: their labels and descriptions, and what a
-//     pick in each does to the other fields (also once);
+//     pick in each does to the other fields; and what a save sends, a save the
+//     appliance refuses, and Opus on hardware without 48 kHz (also once);
 //   - the native <dialog> modals: the confirm dialog open (audited like a view,
 //     in every combination), and, once, that Cancel takes focus, Escape and an
 //     outside click close a confirm and return focus, the access-token
@@ -1089,8 +1092,10 @@ async function pollNow(page: Page): Promise<void> {
 // unplugged, and plugged in again), with Element.moveBefore and without it, as
 // in Safari. After a rebuild the select must also be in the window, from
 // wherever in the window it was. It uses the last card, because the others move
-// around the first one and all change height above it, and ends by reloading the
-// page, which brings moveBefore back.
+// around the first one and all change height above it. A focused control of the
+// card itself is rebuilt with it: Settings takes the focus again, and Copy URL,
+// which goes when the device is unplugged, hands it to Settings and says so. The
+// check ends by reloading the page, which brings moveBefore back.
 async function checkMovedCardFocus(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
   const where = "focus in a moved card";
   const fail = (key: string, detail: string): void => {
@@ -1140,6 +1145,22 @@ async function checkMovedCardFocus(page: Page, server: MockServer, findings: Fin
           }
         }
       }
+    }
+    for (const [control, said] of [
+      [".card-settings-toggle", ""],
+      [".copy-btn", "Replay: the Copy URL button went away because the device stopped streaming. Focus moved to its device settings."],
+    ] as const) {
+      await page.evaluate(() => document.getElementById("dashboard-announce")?.replaceChildren());
+      await page.focus(`${last} ${control}`);
+      await change({ unplugged: true }, `${last}:not(:has(${meters}))`);
+      const after = await page.evaluate(async (sel: string) => {
+        // announce writes its text on the next frame.
+        for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+        return { focused: document.activeElement === document.querySelector(sel), said: document.getElementById("dashboard-announce")?.textContent ?? "" };
+      }, `${last} .card-settings-toggle`);
+      if (!after.focused) fail(`${control} rebuilt`, `focus on ${control} did not end on Settings when the card was rebuilt`);
+      if (after.said !== said) fail(`${control} announced`, `with focus on ${control} the rebuild said "${after.said}", want "${said}"`);
+      await change(undefined, `${last}:has(${meters})`);
     }
   } catch (err) {
     fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
@@ -1262,6 +1283,88 @@ async function checkSettingsSelects(page: Page, server: MockServer, findings: Fi
   } catch (err) {
     fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
+    server.editDevices();
+    await page.reload();
+  }
+}
+
+// checkSettingsSave edits device settings and checks the entry each save sends,
+// that a rate the appliance refuses is marked on its field, and that a device
+// saved as Opus opens on PCM, and says so, on hardware without 48 kHz.
+async function checkSettingsSave(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
+  const where = "settings save";
+  const fail = (key: string, detail: string): void => {
+    findings.push({ kind: "render", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
+  };
+  const card = (device: string): string => `#channel-rack .rack-card:has([title*="${device}"])`;
+  const field = (device: string, name: string): string => `${card(device)} [id$="-${name}"]`;
+  const open = async (device: string): Promise<void> => {
+    await page.waitForSelector(`${card(device)} .card-settings-toggle`, { state: "visible", timeout: RECOVERY_MS });
+    await page.click(`${card(device)} .card-settings-toggle`);
+    await page.waitForSelector(field(device, "rate"), { state: "visible", timeout: RECOVERY_MS });
+  };
+  const save = (device: string): Promise<void> => page.click(`${card(device)} .settings-actions .btn-primary`);
+  // saved saves the form, waits until it closed, and returns what was sent.
+  const saved = async (device: string): Promise<string> => {
+    await save(device);
+    await page.waitForFunction((sel: string) => document.querySelector(sel) === null, `${card(device)} .device-settings`, { timeout: RECOVERY_MS });
+    const d = server.patchedDevices().find((x) => x.device.startsWith(device));
+    return d ? `${d.name} ${d.path} ${d.mode} ${d.rate} ${d.channels.join("+")} bitrate ${d.opus?.bitrate ?? "none"} quiet ${d.quietAlert}` : "nothing";
+  };
+  const expect = (what: string, got: string, want: string): void => {
+    if (got !== want) fail(what, `${what}: got "${got}", want "${want}"`);
+  };
+  const HEDGE = "usb:0c76:161f";
+  const FEEDER = "hw:5,0";
+  try {
+    await page.evaluate(() => {
+      location.hash = "#/dashboard";
+    });
+    await open(HEDGE);
+    await page.focus(field(HEDGE, "name"));
+    await page.keyboard.type("2");
+    const dirty = await page.evaluate((sel: string) => document.querySelector<HTMLElement>(sel)?.hidden === false, `${card(HEDGE)} .staged-badge`);
+    if (!dirty) fail("typing", "typing in Device Name did not mark the form unsaved");
+    await page.focus(field(HEDGE, "path"));
+    await page.keyboard.type("2");
+    await page.click(`${card(HEDGE)} .channel-checkbox:nth-child(2)`);
+    expect("a save on the default bitrate", await saved(HEDGE), "Hedge2 /hedge2 opus 48000 1+2 bitrate 0 quiet true");
+    await open(HEDGE);
+    await page.selectOption(field(HEDGE, "bitrate"), "192000");
+    expect("a save of a picked bitrate", await saved(HEDGE), "Hedge /hedge opus 48000 1 bitrate 192000 quiet true");
+    await open(HEDGE);
+    await page.selectOption(field(HEDGE, "mode"), "pcm");
+    await page.selectOption(field(HEDGE, "rate"), "96000");
+    expect("a save as PCM", await saved(HEDGE), "Hedge /hedge pcm 96000 1 bitrate 128000 quiet true");
+
+    // Feeder is the fifth device of the config.
+    server.refuseConfig({ field: "devices[4].rate", reason: "not supported by the device" });
+    await open(FEEDER);
+    await page.selectOption(field(FEEDER, "rate"), "192000");
+    await save(FEEDER);
+    await page.waitForSelector(`${card(FEEDER)} .form-field.invalid`, { state: "visible", timeout: RECOVERY_MS });
+    const refused = await page.evaluate((sel: string) => {
+      const el = document.querySelector(sel);
+      return `${el?.getAttribute("aria-invalid")}, ${el === document.activeElement ? "focused" : "not focused"}, ${el?.closest(".form-field")?.querySelector(".field-error")?.textContent}`;
+    }, field(FEEDER, "rate"));
+    expect("a refused rate", refused, "true, focused, Not supported by the device.");
+    server.refuseConfig();
+
+    server.editDevices({ supportedRates: [32000, 96000] });
+    await page.reload();
+    await open(HEDGE);
+    const coerced = await page.evaluate((c: string) => {
+      const select = (name: string): HTMLSelectElement | null => document.querySelector(`${c} [id$="-${name}"]`);
+      const unsaved = document.querySelector<HTMLElement>(`${c} .staged-badge`)?.hidden === false;
+      return `${select("mode")?.value} of ${select("mode")?.options.length}, rate ${select("rate")?.value}, ${unsaved ? "unsaved" : "clean"}`;
+    }, card(HEDGE));
+    expect("Opus without 48 kHz", coerced, "pcm of 1, rate 32000, unsaved");
+    const told = await page.evaluate(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("Hedge does not support Opus") === true));
+    if (!told) fail("downgrade notice", "no toast said that Hedge does not support Opus");
+  } catch (err) {
+    fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    server.refuseConfig();
     server.editDevices();
     await page.reload();
   }
@@ -1579,6 +1682,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
         await checkAvailablePatch(page, server, findings);
         await checkMovedCardFocus(page, server, findings);
         await checkSettingsSelects(page, server, findings);
+        await checkSettingsSave(page, server, findings);
       }
       if (views.includes("system")) {
         await checkModals(page, server, findings);
