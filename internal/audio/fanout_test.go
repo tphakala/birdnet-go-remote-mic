@@ -102,6 +102,7 @@ func TestFanoutDepth(t *testing.T) {
 		want     int
 	}{
 		{"unknown period keeps the minimum", Geometry{}, 48000, 1, fanoutBuffer},
+		{"no channels keeps the minimum", Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 48000, 0, fanoutBuffer},
 		{"8 s of 60 ms periods, rounded up", Geometry{PeriodFrames: 2880, Periods: 17, BufferFrames: 48960}, 48000, 1, 134},
 		{"a file source has a period and no ring", Geometry{PeriodFrames: 960}, 48000, 1, 400},
 		{"every opened channel counts against 8 MiB", Geometry{PeriodFrames: 23040, Periods: 17, BufferFrames: 391680}, 384000, 8, 22},

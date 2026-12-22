@@ -337,8 +337,9 @@ func TestBuildRuntimeSizesQueues(t *testing.T) {
 		// the feed's 64-frame floor. Sized from the four device channels it
 		// would be 134 packets of 60 ms.
 		{"48 kHz opus stereo of 4 ch, long periods", 48000, 4, 2, config.ModeOpus, audio.Geometry{PeriodFrames: 48000, Periods: 2, BufferFrames: 96000}, 8, 200},
-		// 20 ms periods: 8 MiB holds 68 of them, 2 batches each.
-		{"384 kHz pcm 8 ch", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 68, 136},
+		// 20 ms periods: 8 MiB holds 68 of them, counted on the eight channels
+		// opened. Counted on the one selected it would be 400.
+		{"384 kHz pcm mono of 8 ch", 384000, 8, 1, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 68, 68},
 		// 60 ms periods and a 2 s ring: 34 periods of 6 batches would be 204
 		// frames of 61440 bytes, so the queue is capped at 8 MiB, 136 frames.
 		{"384 kHz pcm 8 ch, capped at 8 MiB", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 23040, Periods: 33, BufferFrames: 760320}, 34, 136},
