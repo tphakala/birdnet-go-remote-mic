@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -20,6 +21,10 @@ import (
 // for new handshakes and one for those the server has already answered. In a
 // single queue the answered ones would wait behind every new one, and a large
 // burst could pass its deadline with none finished.
+//
+// One step can run without a slot: when a client sends its next message before
+// the server has answered, crypto/tls has read it already and does not call Read
+// for it again.
 //
 // The listener is for an http.Server, which calls HandshakeContext once before
 // it reads or writes. timeout ends a wait for a slot, counted from the
@@ -53,7 +58,7 @@ func (l *tlsListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	hs := &handshakeConn{Conn: c, slots: l.opening, answered: l.answered}
+	hs := &handshakeConn{Conn: c, slots: l.opening, answered: l.answered, closed: make(chan struct{})}
 	return &limitedTLSConn{Conn: tls.Server(hs, l.config), hs: hs, timeout: l.timeout}, nil
 }
 
@@ -82,7 +87,8 @@ func (c *limitedTLSConn) Close() error {
 }
 
 // handshakeConn sits below crypto/tls and turns its reads and writes into slot
-// changes. Until done is set, only the handshake goroutine uses the other fields.
+// changes. Until done is set, only the handshake goroutine uses slots, held and
+// expired.
 type handshakeConn struct {
 	net.Conn
 	slots    chan struct{} // the set to take from: opening, then answered
@@ -90,6 +96,16 @@ type handshakeConn struct {
 	held     bool // whether a slot of slots is held
 	expired  *time.Timer
 	done     atomic.Bool
+
+	closeOnce sync.Once
+	closed    chan struct{} // closed by Close
+}
+
+// Close also ends a wait for a slot, which closing the connection alone would
+// not. crypto/tls calls it when the handshake's context is cancelled.
+func (c *handshakeConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
 }
 
 // Read takes the slot when client data has arrived, because every expensive
@@ -123,6 +139,8 @@ func (c *handshakeConn) acquire() error {
 	case c.slots <- struct{}{}:
 	case <-c.expired.C:
 		return os.ErrDeadlineExceeded
+	case <-c.closed:
+		return net.ErrClosed
 	}
 	c.held = true
 	// Yield while holding the slot. A handshake step can be shorter than a

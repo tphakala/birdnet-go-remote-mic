@@ -63,6 +63,12 @@ func newHandshakeServer(getCert func() (*tls.Certificate, error), config *tls.Co
 // both ends.
 func (s *handshakeServer) dial(t *testing.T) (client, server net.Conn) {
 	t.Helper()
+	return s.dialContext(t.Context(), t)
+}
+
+// dialContext is dial with the context of the server's handshake.
+func (s *handshakeServer) dialContext(ctx context.Context, t *testing.T) (client, server net.Conn) {
+	t.Helper()
 	pipeServer, pipeClient := net.Pipe()
 	s.raw <- pipeServer
 	server, err := s.ln.Accept()
@@ -70,7 +76,7 @@ func (s *handshakeServer) dial(t *testing.T) (client, server net.Conn) {
 		t.Fatal(err)
 	}
 	go func() {
-		s.results <- server.(*limitedTLSConn).HandshakeContext(t.Context())
+		s.results <- server.(*limitedTLSConn).HandshakeContext(ctx)
 	}()
 	t.Cleanup(func() { _ = pipeClient.Close() })
 	return newBufferedConn(t.Context(), pipeClient), server
@@ -284,6 +290,60 @@ func TestQueuedHandshakeExpires(t *testing.T) {
 			t.Errorf("later client, server side: %v", err)
 		}
 	})
+}
+
+// TestQueuedHandshakeEndsWithItsConnection pins that a handshake waiting for a
+// slot does not outlive its connection or its context, and takes no slot with it.
+func TestQueuedHandshakeEndsWithItsConnection(t *testing.T) {
+	t.Parallel()
+	cert := handshakeCert(t)
+	for _, tc := range []struct {
+		name string
+		end  func(server net.Conn, cancel context.CancelFunc)
+		want error
+	}{
+		{"closed", func(server net.Conn, _ context.CancelFunc) { _ = server.Close() }, net.ErrClosed},
+		{"cancelled", func(_ net.Conn, cancel context.CancelFunc) { cancel() }, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				proceed := make(chan struct{})
+				s := newHandshakeServer(func() (*tls.Certificate, error) {
+					<-proceed
+					return cert, nil
+				}, &tls.Config{}, 1)
+				holder, _ := s.dial(t)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				queued, server := s.dialContext(ctx, t)
+				for _, client := range []net.Conn{holder, queued} {
+					go func() { _ = clientHandshake(client, 0) }()
+					synctest.Wait()
+				}
+
+				start := time.Now()
+				tc.end(server, cancel)
+				if err := <-s.results; !errors.Is(err, tc.want) {
+					t.Errorf("queued handshake: got %v, want %v", err, tc.want)
+				}
+				if got := time.Since(start); got != 0 {
+					t.Errorf("queued handshake ended after %v, want at once", got)
+				}
+				close(proceed)
+				if err := <-s.results; err != nil {
+					t.Errorf("slot holder: %v", err)
+				}
+				client, _ := s.dial(t)
+				if err := clientHandshake(client, 0); err != nil {
+					t.Errorf("later client: %v", err)
+				}
+				if err := <-s.results; err != nil {
+					t.Errorf("later client, server side: %v", err)
+				}
+			})
+		})
+	}
 }
 
 // pausedConn holds back the client's writes after the first (its ClientHello)
