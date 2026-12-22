@@ -19,8 +19,9 @@ const fanoutBuffer = 8
 const (
 	// fanoutSpan is the queue time FanoutDepth aims for, so a stage that gets
 	// too little CPU for a while falls behind and catches up instead of losing
-	// audio. It stays under the 10 s RTSP write deadline
-	// (internal/rtspserver).
+	// audio. Audio can wait about this long here, on top of any wait in the
+	// capture ring or a subscriber queue; it stays under the 10 s read timeout
+	// BirdNET-Go gives FFmpeg by default.
 	fanoutSpan = 8 * time.Second
 	// fanoutMaxBytes bounds the audio fanoutSpan may queue, counted as S16LE on
 	// every opened channel at the capture rate, since each consumer selects its

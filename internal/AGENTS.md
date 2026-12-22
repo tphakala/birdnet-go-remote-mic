@@ -16,8 +16,8 @@ not break.
   driver granted. `Geometry.BufferFrames` is a minimum the driver may
   shorten; the appliance asks for 1 s (`cmd/remotemic/geometry.go`). The
   fan-out queue holds about 8 s, at most 8 MiB, and never less than the
-  granted ring (`FanoutDepth`); the subscriber queues follow it
-  (`pipeline.SubscriberDepth`). The capture adapters stamp
+  granted ring up to 2 s, within 1024 periods (`FanoutDepth`); the
+  subscriber queues follow it (`pipeline.SubscriberDepth`). The capture adapters stamp
   `Period.Captured` (the period end) from the read time less
   `Stream.QueuedFrames`, before any format reduction; the fan-out stamps only
   a period that arrives without one.
