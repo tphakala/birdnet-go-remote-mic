@@ -38,7 +38,8 @@ type Period struct {
 	// its capture time; a file source dates it from its pacing clock. The
 	// fan-out keeps an upstream stamp and stamps its own read time on a period
 	// that has none. Zero means untagged, and the stage stamps its own read
-	// time.
+	// time. A stamp must keep its monotonic reading: the Opus stage measures from
+	// it how far behind it is, and a wall clock step must not count.
 	Captured time.Time
 }
 

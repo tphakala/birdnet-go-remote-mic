@@ -28,6 +28,9 @@ import (
 // grants a longer one (grantedNote). The library's shortfall check spans 20
 // buffers of audio (at least 2 s), so with the full buffer granted (17 periods
 // of 60 ms at step 0) it takes about 20 s at step 0 and about 40 s at step 1.
+// A buffer must stay well below the 3 s at which an Opus stream counts as
+// behind (opusBehind in internal/pipeline), because a capture stamp can be
+// early by one buffer.
 var geometryLadder = [...]struct {
 	period, buffer time.Duration
 }{

@@ -49,7 +49,11 @@ not break.
   read with no client playing is discarded unencoded. The play session
   advances only when the first client joins an idle stream, and Opus resets
   its encoder only on a session change, so a second client joining or a
-  client leaving while others play never touches the encoder. The fan-out
+  client leaving while others play never touches the encoder. An Opus stream
+  that falls behind its capture is encoded at a lower complexity until it has
+  caught up (`complexity.go`). How far behind it is comes from `time.Since` of
+  `Period.Captured`, so every source's stamp must keep its monotonic reading.
+  The fan-out
   sends an idle stream nothing (gated on `Feed.Session`), so an idle stage
   blocks in its read, and tags each period with its session: a stage drops
   periods, and the feed frames, of an earlier session.

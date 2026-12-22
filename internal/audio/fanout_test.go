@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -68,7 +70,13 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 	// A consumer that never reads fills its bounded queue and then drops the rest.
 	// The point is that Run must NOT block on it (a blocking send would deadlock,
 	// stalling every sibling and the capture): Run completing within the timeout is
-	// the proof that a slow stream cannot stall the shared reader.
+	// the proof that a slow stream cannot stall the shared reader. The drop log
+	// names the device and the stream. Not parallel: it swaps the process-wide log
+	// output.
+	var out bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(prev) })
 	const depth, extra = fanoutBuffer, 20
 	periods := make([][]byte, depth+extra)
 	for i := range periods {
@@ -76,7 +84,7 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 	}
 	src := NewFakeSource(48000, 1, periods)
 	var dropped atomic.Uint64
-	f, _ := NewFanout(src, "dev", depth, always(&dropped))
+	f, _ := NewFanout(src, "dev", depth, []FanoutStream{{Path: "/bird", Dropped: &dropped}})
 
 	done := make(chan error, 1)
 	go func() { done <- f.Run() }()
@@ -90,6 +98,9 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 	}
 	if got := dropped.Load(); got != extra {
 		t.Errorf("dropped = %d, want %d (queue holds %d, the rest drop)", got, extra, depth)
+	}
+	if !strings.Contains(out.String(), "dev (/bird): ") {
+		t.Errorf("log %q does not name the device and the stream", out.String())
 	}
 }
 

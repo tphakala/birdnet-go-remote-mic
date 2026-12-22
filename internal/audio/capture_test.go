@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -913,6 +914,30 @@ func TestCaptureStampsPeriodEndFromQueuedFrames(t *testing.T) {
 					}
 				}
 			})
+		})
+	}
+}
+
+// TestCaptureStampsKeepMonotonicReading pins that a stamp of either capture
+// adapter, back-dated or not, keeps its monotonic reading (see Period.Captured).
+// Not in a synctest bubble, whose times have none.
+func TestCaptureStampsKeepMonotonicReading(t *testing.T) {
+	// Not parallel: swaps the openStream seam.
+	for _, format := range []capture.Format{capture.FormatS16LE, capture.FormatS32LE} {
+		t.Run(format.String(), func(t *testing.T) {
+			src := openFormatCapture(t, format, &queuedStream{
+				neg:    capture.Config{Rate: 48000, Channels: 2, PeriodFrames: 480, BufferFrames: 9600},
+				queued: []int{0, 4800},
+			})
+			for i := range 2 {
+				p, err := src.Read()
+				if err != nil {
+					t.Fatalf("read %d: %v", i, err)
+				}
+				if !strings.Contains(p.Captured.String(), " m=") {
+					t.Errorf("read %d: got stamp %v with no monotonic reading, want one", i, p.Captured)
+				}
+			}
 		})
 	}
 }

@@ -113,35 +113,39 @@ type Fanout struct {
 
 // fanoutConsumer is one downstream Source fed by a Fanout. Read blocks until a
 // period arrives or the feed closes (the shared reader ended). dropped is the
-// owning stream runtime's count of the periods lost here. gate is the stream's
-// play gate (nil means always active, untagged); while it reports inactive the
-// consumer is sent nothing and costs no copy.
+// owning stream runtime's count of the periods lost here, and path names the
+// stream in the log line about them. gate is the stream's play gate (nil means
+// always active, untagged); while it reports inactive the consumer is sent
+// nothing and costs no copy.
 type fanoutConsumer struct {
 	rate, channels int
+	path           string
 	ch             chan Period
 	dropped        *atomic.Uint64
 	gate           func() (active bool, session uint64)
 }
 
-// FanoutStream describes one fan-out consumer. Dropped, which is required,
-// counts the periods the consumer lost to a full queue. Gate reports whether
-// the stream has any client playing and which play session it is
-// (rtspserver.Feed.Session): while it reports inactive the consumer is sent no
-// periods, since its stage would discard them unencoded anyway, and each period
-// sent carries the session in Period.Session. A nil Gate means always active,
-// with Period.Session left zero (Captured is still set).
+// FanoutStream describes one fan-out consumer. Path is the stream's RTSP path,
+// which the drop log names. Dropped, which is required, counts the periods the
+// consumer lost to a full queue. Gate reports whether the stream has any client
+// playing and which play session it is (rtspserver.Feed.Session): while it
+// reports inactive the consumer is sent no periods, since its stage would
+// discard them unencoded anyway, and each period sent carries the session in
+// Period.Session. A nil Gate means always active, with Period.Session left zero
+// (Captured is still set).
 type FanoutStream struct {
+	Path    string
 	Dropped *atomic.Uint64
 	Gate    func() (active bool, session uint64)
 }
 
 // NewFanout builds a Fanout over src (typically a metered base capture, so every
 // channel is metered once here) with one consumer per entry in streams. It
-// returns the Fanout and the consumer Sources in the same order. name labels
-// drop logs, and depth is each consumer's period queue depth (see FanoutDepth;
-// below 1 it falls back to fanoutBuffer, since an unbuffered queue would drop
-// every period). The consumers are ready to read immediately; they block until
-// Run starts feeding them.
+// returns the Fanout and the consumer Sources in the same order. name is the
+// device's, for the drop log, and depth is each consumer's period queue depth
+// (see FanoutDepth; below 1 it falls back to fanoutBuffer, since an unbuffered
+// queue would drop every period). The consumers are ready to read immediately;
+// they block until Run starts feeding them.
 func NewFanout(src Source, name string, depth int, streams []FanoutStream) (*Fanout, []Source) {
 	if depth < 1 {
 		depth = fanoutBuffer
@@ -153,6 +157,7 @@ func NewFanout(src Source, name string, depth int, streams []FanoutStream) (*Fan
 		c := &fanoutConsumer{
 			rate:     rate,
 			channels: channels,
+			path:     st.Path,
 			ch:       make(chan Period, depth),
 			dropped:  st.Dropped,
 			gate:     st.Gate,
@@ -254,7 +259,7 @@ func (f *Fanout) distribute(p Period) {
 			// for every stream.
 			n := c.dropped.Add(1)
 			if n%50 == 1 {
-				log.Printf("%s: fan-out dropping periods for a stream: this host is too busy to process them in time (total: %d)", f.name, n)
+				log.Printf("%s (%s): fan-out dropping periods: this host is too busy to process them in time (total: %d)", f.name, c.path, n)
 			}
 		}
 	}

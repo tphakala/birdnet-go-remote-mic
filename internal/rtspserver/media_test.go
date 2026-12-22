@@ -199,7 +199,7 @@ func TestEndToEndAgainstIngestClientOpus(t *testing.T) {
 	// is gated on the feed exactly as the appliance wires it.
 	stageErr := make(chan error, 1)
 	go func() {
-		stageErr <- pipeline.NewOpus(config.Opus{Bitrate: 64000}).Run(fakeSrc, frames.Session, func(f pipeline.Frame) error {
+		stageErr <- pipeline.NewOpus(config.Opus{Bitrate: 64000}, "test").Run(fakeSrc, frames.Session, func(f pipeline.Frame) error {
 			frames.Push(f)
 			return nil
 		})
@@ -572,7 +572,7 @@ func TestOpusLateJoinerDecodesWithoutResettingTheEncoder(t *testing.T) {
 	first := newClient()
 	stageErr := make(chan error, 1)
 	go func() {
-		stageErr <- pipeline.NewOpus(config.Opus{Bitrate: 64000}).Run(src, feed.Session, func(f pipeline.Frame) error {
+		stageErr <- pipeline.NewOpus(config.Opus{Bitrate: 64000}, "test").Run(src, feed.Session, func(f pipeline.Frame) error {
 			feed.Push(f)
 			return nil
 		})
