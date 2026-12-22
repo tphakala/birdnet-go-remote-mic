@@ -29,6 +29,9 @@ func defaultTrack() *Track {
 	return &Track{Path: testPath, SDP: testSDP, PayloadType: 96, Feed: NewFeed()}
 }
 
+// startServer serves tracks on a random loopback port until the test ends, and
+// returns the address and the server.
+//
 //nolint:gocritic // test helper; Config by value is fine.
 func startServer(t *testing.T, cfg Config, tracks ...*Track) (string, *Server) {
 	t.Helper()
@@ -37,7 +40,13 @@ func startServer(t *testing.T, cfg Config, tracks ...*Track) (string, *Server) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	go func() { _ = srv.serve(t.Context(), ln) }()
+	served := make(chan error, 1)
+	go func() { served <- srv.serve(t.Context(), ln) }()
+	t.Cleanup(func() {
+		if err := <-served; err != nil {
+			t.Errorf("serve: got %v, want nil", err)
+		}
+	})
 	return ln.Addr().String(), srv
 }
 
