@@ -1273,13 +1273,13 @@ async function checkSettingsSelects(page: Page, server: MockServer, findings: Fi
     await pick("mode", "pcm");
     await expect("a switch back to PCM", "pcm, rate 96000, channels 1+2+3+4, no bitrate, dirty");
     await pick("mode", "opus");
-    await page.click(`${card} .channel-checkbox:nth-child(1)`);
-    await pick("mode", "pcm");
-    await expect("a channel change in Opus and a switch back", "pcm, rate 96000, channels 2, no bitrate, dirty");
-    await pick("mode", "opus");
     await pick("rate", "88200");
     await pick("mode", "pcm");
-    await expect("a rate change in Opus and a switch back", "pcm, rate 88200, channels 2, no bitrate, dirty");
+    await expect("a rate change in Opus and a switch back", "pcm, rate 88200, channels 1+2+3+4, no bitrate, dirty");
+    await pick("mode", "opus");
+    await page.click(`${card} .channel-checkbox:nth-child(1)`);
+    await pick("mode", "pcm");
+    await expect("a channel change in Opus and a switch back", "pcm, rate 88200, channels 2, no bitrate, dirty");
   } catch (err) {
     fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
