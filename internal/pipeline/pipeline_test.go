@@ -206,7 +206,7 @@ func TestBurstFramesSaturates(t *testing.T) {
 
 // TestSubscriberDepth pins the subscriber queue depth: the burst a full
 // capture backlog makes, except that a PCM queue holds at most 8 MiB of
-// payload, and unknown geometry (a file source) leaves the feed's default.
+// payload, and an unknown period length leaves the feed's default.
 func TestSubscriberDepth(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -68,13 +68,9 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 	// A consumer that never reads fills its bounded queue and then drops the rest.
 	// The point is that Run must NOT block on it (a blocking send would deadlock,
 	// stalling every sibling and the capture): Run completing within the timeout is
-	// the proof that a slow stream cannot stall the shared reader. The queue is
-	// sized for a granted 500 ms ring (20 ms x 25), so the whole ring plus the
-	// smoothing slack, read back to back after a stall, is queued without a drop.
-	const extra = 20
-	depth := FanoutDepth(Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 48000)
-	n := depth + extra
-	periods := make([][]byte, n)
+	// the proof that a slow stream cannot stall the shared reader.
+	const depth, extra = fanoutBuffer, 20
+	periods := make([][]byte, depth+extra)
 	for i := range periods {
 		periods[i] = []byte{byte(i), 0}
 	}
@@ -100,24 +96,25 @@ func TestFanoutDropsForAStalledConsumerWithoutBlocking(t *testing.T) {
 func TestFanoutDepth(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name string
-		g    Geometry
-		rate int
-		want int
+		name     string
+		g        Geometry
+		rate, ch int
+		want     int
 	}{
-		{"unknown geometry keeps the minimum", Geometry{}, 48000, fanoutBuffer},
-		{"500 ms ring of 20 ms periods plus 160 ms slack", Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 48000, 33},
-		{"short grant of 40 ms periods", Geometry{PeriodFrames: 1920, Periods: 13}, 48000, 17},
-		{"misreported huge ring is capped at 2 s", Geometry{PeriodFrames: 960, Periods: 1000}, 48000, 100},
-		{"a ring shorter than the minimum keeps the minimum", Geometry{PeriodFrames: 1920, Periods: 2}, 48000, fanoutBuffer},
-		{"a ring that is not whole periods rounds up", Geometry{PeriodFrames: 1024, Periods: 24}, 48000, 32},
-		{"a buffer longer than period x count wins", Geometry{PeriodFrames: 960, Periods: 4, BufferFrames: 24000}, 48000, 33},
-		{"a tiny period is capped in periods", Geometry{PeriodFrames: 1, Periods: 384000}, 384000, 1024},
-		{"extreme values neither wrap nor drop below the minimum", Geometry{PeriodFrames: 1, Periods: 1, BufferFrames: math.MaxInt}, math.MaxInt, 1024},
+		{"unknown period keeps the minimum", Geometry{}, 48000, 1, fanoutBuffer},
+		{"no channels keeps the minimum", Geometry{PeriodFrames: 960, Periods: 25, BufferFrames: 24000}, 48000, 0, fanoutBuffer},
+		{"8 s of 60 ms periods, rounded up", Geometry{PeriodFrames: 2880, Periods: 17, BufferFrames: 48960}, 48000, 1, 134},
+		{"a file source has a period and no ring", Geometry{PeriodFrames: 960}, 48000, 1, 400},
+		{"every opened channel counts against 8 MiB", Geometry{PeriodFrames: 23040, Periods: 17, BufferFrames: 391680}, 384000, 8, 22},
+		{"a ring 8 MiB cannot hold still fits, with its slack", Geometry{PeriodFrames: 23040, Periods: 25, BufferFrames: 576000}, 384000, 8, 28},
+		{"a misreported huge ring counts as 2 s", Geometry{PeriodFrames: 23040, Periods: 1000}, 384000, 8, 34},
+		{"long periods keep the minimum", Geometry{PeriodFrames: 384000, Periods: 1}, 384000, 8, fanoutBuffer},
+		{"a tiny period is capped in periods", Geometry{PeriodFrames: 1, Periods: 384000}, 384000, 1, 1024},
+		{"extreme values neither wrap nor drop below the minimum", Geometry{PeriodFrames: 1, Periods: 1, BufferFrames: math.MaxInt}, math.MaxInt, 1, 1024},
 	}
 	for _, tc := range cases {
-		if got := FanoutDepth(tc.g, tc.rate); got != tc.want {
-			t.Errorf("%s: FanoutDepth(%+v, %d) = %d, want %d", tc.name, tc.g, tc.rate, got, tc.want)
+		if got := FanoutDepth(tc.g, tc.rate, tc.ch); got != tc.want {
+			t.Errorf("%s: FanoutDepth(%+v, %d, %d) = %d, want %d", tc.name, tc.g, tc.rate, tc.ch, got, tc.want)
 		}
 	}
 }

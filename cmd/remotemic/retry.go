@@ -35,14 +35,16 @@ const (
 	// cleared and the mDNS advertisement rebuilt. A device that opens and then
 	// dies right away (an EIO after open, a configuration the encoder or stage
 	// rejects at start) would otherwise publish a clear and a fresh onset, and
-	// rebuild the advertisement, on every attempt. Its RTSP paths serve for the
-	// whole window. A fault in the encode itself surfaces only while a client
-	// plays (a stage encodes only then, see pipeline.Stage), so a restart after
-	// an encode fault must also prove that stream's encoder: its settle starts
-	// only once the faulted stream has encoded a frame (see
-	// appliance.encodeFaults), and until a client plays it the device keeps its
-	// down condition while it serves.
-	retrySettle = 30 * time.Second
+	// rebuild the advertisement, on every attempt. It must also outlast the
+	// capture library's shortfall check at the top ladder step (20 buffers, about
+	// 41 s, see geometryLadder), so a card that is still short dies inside it and
+	// stays reported once. Its RTSP paths serve for the whole window. A fault in
+	// the encode itself surfaces only while a client plays (a stage encodes only
+	// then, see pipeline.Stage), so a restart after an encode fault must also
+	// prove that stream's encoder: its settle starts only once the faulted stream
+	// has encoded a frame (see appliance.encodeFaults), and until a client plays
+	// it the device keeps its down condition while it serves.
+	retrySettle = 60 * time.Second
 	// retryResetAfter is how long a recovered device must serve before a later
 	// failure starts the backoff over from the shortest delay. A device that keeps
 	// dying soon after each recovery continues from where its backoff was.

@@ -246,9 +246,9 @@ func TestOpenDeviceRetryGeometry(t *testing.T) {
 		step int
 		want audio.Geometry
 	}{
-		{"default", 48000, 0, audio.Geometry{PeriodFrames: 2880, BufferFrames: 24000}},
-		{"step 1 at 48 kHz", 48000, 1, audio.Geometry{PeriodFrames: 2880, BufferFrames: 48000}},
-		{"step 1 at 44.1 kHz", 44100, 1, audio.Geometry{PeriodFrames: 2646, BufferFrames: 44100}},
+		{"default", 48000, 0, audio.Geometry{PeriodFrames: 2880, BufferFrames: 48000}},
+		{"step 1 at 48 kHz", 48000, 1, audio.Geometry{PeriodFrames: 2880, BufferFrames: 96000}},
+		{"step 1 at 44.1 kHz", 44100, 1, audio.Geometry{PeriodFrames: 2646, BufferFrames: 88200}},
 		{"short period", 48000, geometryShortPeriod, audio.Geometry{PeriodFrames: 960, BufferFrames: 24000}},
 		{"floor", 48000, geometryFloor, audio.Geometry{}},
 	}
@@ -289,13 +289,39 @@ type overrunSource struct{ geomSource }
 
 func (overrunSource) Overruns() uint64 { return 7 }
 
-// TestBuildRuntimeSizesQueuesFromGrantedRing pins that the fan-out queue holds
-// the ring the driver granted plus its slack, and each stream's subscriber
-// queue the frames its stage makes from a full fan-out queue: a capture that
-// resumes after a stall delivers that backlog at once, and neither queue may
-// drop it while a client plays. The exception is a PCM queue, capped at 8 MiB
-// of payload, which holds only that much of a larger backlog.
-func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
+// checkQueueDepths checks rt's one stream: with a client playing and no stage
+// reading, its fan-out queue must hold all but extra of the periods the source
+// delivers, and its subscriber queue exactly wantSub frames.
+func checkQueueDepths(t *testing.T, rt *deviceRuntime, extra uint64, wantSub int) {
+	t.Helper()
+	feed := rt.streams[0].frames
+	sub, err := feed.Subscribe()
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+	if err := rt.fanout.Run(); err != nil {
+		t.Fatalf("fan-out Run: %v", err)
+	}
+	if got := rt.streams[0].dropped.Load(); got != extra {
+		t.Errorf("fan-out dropped %d periods, want %d", got, extra)
+	}
+	for i := range wantSub {
+		if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 0 {
+			t.Fatalf("Push %d dropped, want the queue to hold %d frames", i, wantSub)
+		}
+	}
+	if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 1 {
+		t.Errorf("Push %d dropped %d, want 1 (the queue holds %d frames)", wantSub, n, wantSub)
+	}
+}
+
+// TestBuildRuntimeSizesQueues pins that the fan-out queue holds 8 s of audio,
+// or the ring the driver granted where 8 MiB is less than that ring, and each
+// stream's subscriber queue the frames its stage makes from a full fan-out
+// queue. The exception is a PCM queue, capped at 8 MiB of payload, which holds
+// only that much of a larger backlog.
+func TestBuildRuntimeSizesQueues(t *testing.T) {
 	const extra = 5
 	cases := []struct {
 		name                string
@@ -304,27 +330,23 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 		granted             audio.Geometry
 		wantFanout, wantSub int
 	}{
-		// 5 ms periods: Opus folds twelve into one 60 ms packet, where PCM would
-		// emit one payload per period. The 34-packet burst sits under the feed's
-		// 64-frame floor, so this row pins the floor; TestBurstFrames pins the
-		// Opus packet count.
-		{"48 kHz opus mono, short periods", 48000, 1, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 240, Periods: 400, BufferFrames: 96000}, 400, 64},
+		// The default card: 8 s of 60 ms periods, rounded up, each one packet.
+		{"48 kHz opus mono, default geometry", 48000, 1, 1, config.ModeOpus, audio.Geometry{PeriodFrames: 2880, Periods: 17, BufferFrames: 48960}, 134, 134},
 		// One-second periods: the fan-out keeps its 8-period minimum, 8 s of
 		// audio, which is 200 packets of 40 ms for the stereo selection, above
 		// the feed's 64-frame floor. Sized from the four device channels it
 		// would be 134 packets of 60 ms.
 		{"48 kHz opus stereo of 4 ch, long periods", 48000, 4, 2, config.ModeOpus, audio.Geometry{PeriodFrames: 48000, Periods: 2, BufferFrames: 96000}, 8, 200},
-		{"384 kHz pcm 8 ch", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 33, 66},
+		// 20 ms periods: 8 MiB holds 68 of them, counted on the eight channels
+		// opened. Counted on the one selected it would be 400.
+		{"384 kHz pcm mono of 8 ch", 384000, 8, 1, config.ModePCM, audio.Geometry{PeriodFrames: 7680, Periods: 25, BufferFrames: 192000}, 68, 68},
 		// 60 ms periods and a 2 s ring: 34 periods of 6 batches would be 204
 		// frames of 61440 bytes, so the queue is capped at 8 MiB, 136 frames.
 		{"384 kHz pcm 8 ch, capped at 8 MiB", 384000, 8, 8, config.ModePCM, audio.Geometry{PeriodFrames: 23040, Periods: 33, BufferFrames: 760320}, 34, 136},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			periods := make([][]byte, tc.wantFanout+extra)
-			for i := range periods {
-				periods[i] = make([]byte, tc.granted.PeriodFrames*tc.ch*2)
-			}
+			periods := slices.Repeat([][]byte{make([]byte, tc.granted.PeriodFrames*tc.ch*2)}, tc.wantFanout+extra)
 			defer swapOpenCaptureAt(func(*config.Device, int, audio.Geometry) (audio.Source, capture.Format, error) {
 				return &grantingCapture{audio.NewFakeSource(tc.rate, tc.ch, periods), tc.granted}, capture.FormatS16LE, nil
 			})()
@@ -339,30 +361,31 @@ func TestBuildRuntimeSizesQueuesFromGrantedRing(t *testing.T) {
 				t.Fatalf("openDevice: %v", err)
 			}
 			defer func() { _ = rt.fanout.Close() }()
-			feed := rt.streams[0].frames
-			sub, err := feed.Subscribe()
-			if err != nil {
-				t.Fatalf("Subscribe: %v", err)
-			}
-			defer sub.Close()
-			// With the client playing and no stage reading, the fan-out queues
-			// what it can of the backlog and drops the rest.
-			if err := rt.fanout.Run(); err != nil {
-				t.Fatalf("fan-out Run: %v", err)
-			}
-			if got := rt.streams[0].dropped.Load(); got != extra {
-				t.Errorf("fan-out dropped %d of %d periods, want %d (the queue holds %d)", got, len(periods), extra, tc.wantFanout)
-			}
-			for i := range tc.wantSub {
-				if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 0 {
-					t.Fatalf("Push %d dropped, want the queue to hold %d frames", i, tc.wantSub)
-				}
-			}
-			if n := feed.Push(pipeline.Frame{Payload: []byte{1}, Duration: 1}); n != 1 {
-				t.Errorf("Push %d dropped %d, want 1 (the queue holds %d frames)", tc.wantSub, n, tc.wantSub)
-			}
+			checkQueueDepths(t, rt, extra, tc.wantSub)
 		})
 	}
+}
+
+// TestFileDeviceQueuesHoldEightSeconds pins that a file device, whose source
+// reports no capture geometry, gets queues for 8 s of its 20 ms periods, and
+// that its runtime still reports no geometry.
+func TestFileDeviceQueuesHoldEightSeconds(t *testing.T) {
+	const depth, extra = 400, 5
+	periods := slices.Repeat([][]byte{make([]byte, 960*2)}, depth+extra)
+	swapOpenFileSource(t, func(filesource.Config) (audio.Source, error) {
+		return audio.NewFakeSource(48000, 1, periods), nil
+	})
+	dev := &config.Device{Name: "clips", Device: "file:/srv/clips", Rate: 48000, Format: testFmtS16,
+		Streams: []config.Stream{{Path: "/clips", Mode: config.ModePCM, Channels: []int{1}}}}
+	rt, err := newAppliance(t.Context(), nil, nil, nil, nil, nil).open(dev, 0, levels.NewHub())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = rt.fanout.Close() }()
+	if rt.geometry != (audio.Geometry{}) {
+		t.Errorf("runtime geometry = %+v, want none", rt.geometry)
+	}
+	checkQueueDepths(t, rt, extra, depth)
 }
 
 // TestOpenRuntimeOpensFileSourceOnce pins the appliance's file dispatch

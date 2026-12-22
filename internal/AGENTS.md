@@ -14,9 +14,10 @@ not break.
   into per-stream channel subsets. `OpenCaptureAt` takes a `Geometry`; zero
   means the library default period, and `NegotiatedGeometry` reads what the
   driver granted. `Geometry.BufferFrames` is a minimum the driver may
-  shorten; the appliance asks for 500 ms (`cmd/remotemic/geometry.go`), and
-  the fan-out and subscriber queues are sized from the granted ring
-  (`FanoutDepth`, `pipeline.SubscriberDepth`). The capture adapters stamp
+  shorten; the appliance asks for 1 s (`cmd/remotemic/geometry.go`). The
+  fan-out queue holds about 8 s, at most 8 MiB, and never less than the
+  granted ring up to 2 s, within 1024 periods (`FanoutDepth`); the
+  subscriber queues follow it (`pipeline.SubscriberDepth`). The capture adapters stamp
   `Period.Captured` (the period end) from the read time less
   `Stream.QueuedFrames`, before any format reduction; the fan-out stamps only
   a period that arrives without one.
@@ -82,7 +83,7 @@ not break.
   meter's mutex, so no window holds part of one; the sampler holds that mutex
   only to copy and clear, never for math, allocation or logging. A
   window no capture period reached repeats the last measured levels for up
-  to `emptyGrace` (1 s), marked `Empty` (`json:"-"`, never on the wire);
+  to `emptyGrace` (2 s), marked `Empty` (`json:"-"`, never on the wire);
   after that it reads as the floor, so a stopped capture still raises "No
   signal". The signal monitor marks an `Empty` device seen and skips
   evaluating it. A device is never dropped from the event.

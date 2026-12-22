@@ -528,8 +528,8 @@ export interface components {
              */
             periodFrames?: number;
             /**
-             * @description Number of capture periods in the device's capture buffer, as the driver granted when the device last opened. The appliance asks for a buffer of at least 500 ms, and up to 1 s after repeated shortfalls; a driver that allows less grants fewer periods and the device opens with them. Present together with periodFrames; the buffer holds periodFrames times periods frames.
-             * @example 9
+             * @description Number of capture periods in the device's capture buffer, as the driver granted when the device last opened. The appliance asks for a buffer of at least 1 s, and up to 2 s after repeated shortfalls, but for less when an open at 60 ms periods fails; a driver that allows less grants fewer periods and the device opens with them. Present together with periodFrames; the buffer holds periodFrames times periods frames.
+             * @example 17
              */
             periods?: number;
             /** @description Whether at least one RTSP client is playing one of this device's streams. Always false for skipped or failed devices. */

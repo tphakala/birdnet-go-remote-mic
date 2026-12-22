@@ -162,7 +162,7 @@ func TestShortfallsRaiseCaptureBufferAndHoldTop(t *testing.T) {
 		if !ok {
 			t.Fatal("no active capture-period condition at the top step")
 		}
-		if n.Severity != notify.SeverityWarning || n.Title != "Capture buffer raised" || !strings.Contains(n.Message, "a 60 ms period and a buffer of at least 1000 ms") {
+		if n.Severity != notify.SeverityWarning || n.Title != "Capture buffer raised" || !strings.Contains(n.Message, "a 60 ms period and a buffer of at least 2000 ms") {
 			t.Errorf("condition = %q (%s), want a warning naming the top step", n.Message, n.Severity)
 		}
 		if got := countDown(t, app, "moth", notify.KindOnset); got != 1 {
@@ -439,7 +439,7 @@ func TestStepZeroFailureFallsBackPerOpen(t *testing.T) {
 			failAt[0] = refused
 			h.app.reconcile(&config.Config{Devices: []config.Device{mothDevice()}})
 			h.wantState(mgmtserver.StateServing)
-			if got := logBuf.String(); !strings.Contains(got, "opening with a 60 ms period and a buffer of at least 500 ms failed") ||
+			if got := logBuf.String(); !strings.Contains(got, "opening with a 60 ms period and a buffer of at least 1000 ms failed") ||
 				!strings.Contains(got, "opened with a 20 ms period and a buffer of at least 500 ms") {
 				t.Errorf("log = %q, want it to name the failed step 0 geometry and the short period", got)
 			}
@@ -541,10 +541,10 @@ func TestCapturePeriodConditionAndLogNameGrantedGeometry(t *testing.T) {
 		granted audio.Geometry
 		want    string
 	}{
-		{"full grant", audio.Geometry{PeriodFrames: 2880, Periods: 9, BufferFrames: 25920}, "serving /m, period 2880 frames x 9 (60 ms, 540 ms buffer)\n"},
-		{"short grant", audio.Geometry{PeriodFrames: 2880, Periods: 2}, "serving /m, period 2880 frames x 2 (60 ms, 120 ms buffer), less than the 500 ms buffer asked for\n"},
-		{"period that prints as one level window", audio.Geometry{PeriodFrames: 4847, Periods: 5, BufferFrames: 24235}, "serving /m, period 4847 frames x 5 (100 ms, 504 ms buffer)\n"},
-		{"period longer than the level window", audio.Geometry{PeriodFrames: 4848, Periods: 5, BufferFrames: 24240}, "serving /m, period 4848 frames x 5 (101 ms, 505 ms buffer); warning: the period is longer than the 100 ms level window, so some level windows have no new audio\n"},
+		{"full grant", audio.Geometry{PeriodFrames: 2880, Periods: 17, BufferFrames: 48960}, "serving /m, period 2880 frames x 17 (60 ms, 1020 ms buffer)\n"},
+		{"short grant", audio.Geometry{PeriodFrames: 2880, Periods: 2}, "serving /m, period 2880 frames x 2 (60 ms, 120 ms buffer), less than the 1000 ms buffer asked for\n"},
+		{"period that prints as one level window", audio.Geometry{PeriodFrames: 4847, Periods: 10, BufferFrames: 48470}, "serving /m, period 4847 frames x 10 (100 ms, 1009 ms buffer)\n"},
+		{"period longer than the level window", audio.Geometry{PeriodFrames: 4848, Periods: 10, BufferFrames: 48480}, "serving /m, period 4848 frames x 10 (101 ms, 1010 ms buffer); warning: the period is longer than the 100 ms level window, so some level windows have no new audio\n"},
 	}
 	for _, tc := range defaults {
 		t.Run(tc.name, func(t *testing.T) {
@@ -712,7 +712,7 @@ func TestTransientEscalatedOpenFailureDoesNotPinCeiling(t *testing.T) {
 		h.retry()
 		h.wantSteps(0, 0, 1, 0, 1)
 		n, ok := activeGeometry(t, h.app, "moth")
-		if !ok || !strings.Contains(n.Message, "a 60 ms period and a buffer of at least 1000 ms") {
+		if !ok || !strings.Contains(n.Message, "a 60 ms period and a buffer of at least 2000 ms") {
 			t.Errorf("condition = %q, %v; want step 1 once it opened", n.Message, ok)
 		}
 		h.wantGeometry(1, 0)
@@ -881,7 +881,7 @@ func TestRunEndedLogNamesOpenedGeometry(t *testing.T) {
 		h.wantSteps(0, 0, 1, 1, 0)
 		runFor(t, h.app, hour61)
 		h.die(errors.New("alsa: read failed"))
-		if got := logBuf.String(); !strings.Contains(got, "at a 60 ms period and a buffer of at least 500 ms; its next open uses the default") {
+		if got := logBuf.String(); !strings.Contains(got, "at a 60 ms period and a buffer of at least 1000 ms; its next open uses the default") {
 			t.Errorf("log = %q, want the reset line to name the step 0 geometry the run served at", got)
 		}
 	})

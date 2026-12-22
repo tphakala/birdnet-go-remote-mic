@@ -129,7 +129,7 @@ The UI is HTTPS only. A plain `http://<host>:8443/` request is redirected to
 certificate warning until the certificate is trusted. Port 80 does not redirect.
 
 A capture overrun (an ALSA xrun) means the capture fell behind the sound card
-and its buffer (at least 500 ms where the driver allows it) filled before it
+and its buffer (at least 1 s where the driver allows it) filled before it
 was read, so audio was lost on every stream of that device; it usually points
 at a busy host or an unstable USB connection (a
 recovered system suspend counts as one too). With notifications on (the
@@ -163,7 +163,7 @@ all), with TXT records that carry everything needed to adopt the stream:
 else `none`), and a `txtvers`. It sends goodbye packets on shutdown so stale entries
 clear promptly. When a config save starts, stops, or restarts a device, a
 hardware-change retry starts one, or a device restarted by the automatic retry
-counts as recovered (it has kept serving for 30 seconds, see Multi-device
+counts as recovered (it has kept serving for 60 seconds, see Multi-device
 behaviour), the whole advertisement is rebuilt, because
 the responder cannot retire a single service; a retry or hardware change that
 would advertise exactly what is already advertised skips the rebuild. A
@@ -699,11 +699,11 @@ For a local end-to-end check without hardware, use the ALSA loopback
   30 s, 1 min, 2 min, then every 5 minutes, while the process is up (with
   management disabled the process exits once nothing serves, as above). Its
   error notification stays raised across attempts and clears once a retried
-  restart has kept serving for 30 seconds, so a device that keeps failing is
+  restart has kept serving for 60 seconds, so a device that keeps failing is
   reported once, not on every attempt. A stream encodes only while a client
   plays it, so after an encoder error on a stream the notification clears only
   once a client has played that stream on the restarted device and encoding
-  worked, and the device has then kept serving for 30 seconds; until then it
+  worked, and the device has then kept serving for 60 seconds; until then it
   stays raised while the device serves. Its RTSP path serves again as soon as
   the restart opens it. A config save restarts it at once, starts the delays
   over, and clears the notification as soon as it opens (except after an
@@ -716,15 +716,15 @@ For a local end-to-end check without hardware, use the ALSA loopback
   stream settings clears it as soon as the device opens. A card-index device
   is not retried this way either.
 - Each hardware device captures with a 60 ms period and asks for a buffer of at least
-  500 ms; a driver may grant a nearby period, a driver that allows less
+  1 s; a driver may grant a nearby period, a driver that allows less
   buffer grants fewer periods, and the Dashboard shows what it granted. If
   that fails to open for a reason other than the device being busy, gone or
-  permanently unopenable, that open uses a 20 ms period with the same 500 ms
+  permanently unopenable, that open uses a 20 ms period with a 500 ms
   buffer, and if the driver refuses that buffer too, the capture library's
   80 ms default. The device is not escalated from either; its next open asks
   for the 60 ms period again.
 - A device that keeps falling short of its sample rate (the capture
-  library's shortfall check) is reopened with a 1 s buffer at the same 60 ms
+  library's shortfall check) is reopened with a 2 s buffer at the same 60 ms
   period after two shortfalls. The shortfall check spans 20 buffers of audio
   (at least 2 s), so it takes longer to detect with the larger buffer. A
   warning notification names the buffer in use. The
@@ -738,6 +738,12 @@ For a local end-to-end check without hardware, use the ALSA loopback
   The Dashboard card of a serving device shows the period length and period
   count the driver granted, raised or not, and its tooltip gives the buffer
   length. A capture that cannot report its geometry shows nothing.
+- Each stream queues about 8 s of audio in front of its encoder (at most
+  8 MiB, so less for many channels at a very high rate, unless the capture
+  buffer is larger). When other programs keep the encoder short of CPU for a
+  few seconds, the audio arrives late, in a burst, instead of being lost. Load
+  that lasts longer, or that holds up the capture itself for longer than its
+  buffer, still drops audio.
 - Practical limits are hardware, not software: ALSA `hw:` devices are
   single-client (the config rejects a device id used twice, and a second entry
   that resolves to hardware another entry already captures from is skipped), USB isochronous

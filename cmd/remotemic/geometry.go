@@ -26,23 +26,24 @@ import (
 // packets are at most 60 ms (internal/pipeline) and a levels.Window must
 // normally hold at least one period; the capture log warns when the driver
 // grants a longer one (grantedNote). The library's shortfall check spans 20
-// buffers of audio (at least 2 s), so with the full buffer granted (9 periods
-// of 60 ms at step 0) it takes about 10.8 s at step 0 and about 20 s at step 1.
+// buffers of audio (at least 2 s), so with the full buffer granted (17 periods
+// of 60 ms at step 0) it takes about 20 s at step 0 and about 40 s at step 1.
 var geometryLadder = [...]struct {
 	period, buffer time.Duration
 }{
-	{60 * time.Millisecond, 500 * time.Millisecond},
 	{60 * time.Millisecond, 1000 * time.Millisecond},
+	{60 * time.Millisecond, 2000 * time.Millisecond},
 }
 
 // geometryShortPeriod and geometryFloor are the steps below step 0 that one
 // open falls back to when step 0 fails (see openAndStart): first a 20 ms period
-// with the same 500 ms buffer target, then, if the driver refuses that too, the
-// capture library's own default geometry (the zero Geometry, 20 ms x 4). Both
-// are per open and never remembered: the next open asks for the step in state
-// again, which is step 0 unless the device had escalated. A run opened at
-// either is never escalated (geometryShortfall counts only a run opened at the
-// step in state).
+// with a 500 ms buffer target of its own, less than step 0's, so a driver that
+// refuses the 1 s ring gets one it can allocate; then, if the driver refuses
+// that too, the capture library's own default geometry (the zero Geometry,
+// 20 ms x 4). Both are per open and never remembered: the next open asks for
+// the step in state again, which is step 0 unless the device had escalated. A
+// run opened at either is never escalated (geometryShortfall counts only a run
+// opened at the step in state).
 const (
 	geometryShortPeriod = -1
 	geometryFloor       = -2
@@ -58,14 +59,14 @@ const (
 
 // geometryFor returns the capture geometry for ladder step at rate: the step's
 // period and buffer target in frames, with the period count left to the
-// library; for geometryShortPeriod a 20 ms period with step 0's buffer target,
-// and for geometryFloor the zero Geometry (the library default). rate is
-// validated to 8000..384000, so the frame counts cannot overflow.
+// library; for geometryShortPeriod its own fixed pair, and for geometryFloor the
+// zero Geometry (the library default). rate is validated to 8000..384000, so the
+// frame counts cannot overflow.
 func geometryFor(rate, step int) audio.Geometry {
 	var period, buffer time.Duration
 	switch {
 	case step == geometryShortPeriod:
-		period, buffer = 20*time.Millisecond, geometryLadder[0].buffer
+		period, buffer = 20*time.Millisecond, 500*time.Millisecond
 	case step < 0:
 		return audio.Geometry{}
 	default:

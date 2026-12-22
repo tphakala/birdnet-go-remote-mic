@@ -10,48 +10,68 @@ import (
 	"time"
 )
 
-// fanoutBuffer is the per-consumer period queue depth for a source that reports
-// no capture geometry (a file source, a fake), and the minimum depth for any
-// source. A consumer whose pipeline falls behind fills its queue and then drops
-// whole periods rather than stalling the shared reader.
+// fanoutBuffer is the minimum per-consumer period queue depth, and the depth
+// when the period length is unknown (a fake). A consumer whose pipeline falls
+// behind fills its queue and then drops whole periods rather than stalling the
+// shared reader.
 const fanoutBuffer = 8
 
 const (
-	// fanoutSlack is the queue time kept beyond the capture ring, for the brief
-	// scheduling hiccups the old fixed depth (8 periods of 20 ms) smoothed.
+	// fanoutSpan is the queue time FanoutDepth aims for, so a stage that gets
+	// too little CPU for a while falls behind and catches up instead of losing
+	// audio. Audio can wait about this long here, on top of any wait in the
+	// capture ring or a subscriber queue; it stays under the 10 s read timeout
+	// BirdNET-Go gives FFmpeg by default.
+	fanoutSpan = 8 * time.Second
+	// fanoutMaxBytes bounds the audio fanoutSpan may queue, counted as S16LE on
+	// every opened channel at the capture rate, since each consumer selects its
+	// channels only after its queue.
+	fanoutMaxBytes = 8 << 20
+	// fanoutSlack is the queue time kept beyond the capture ring, for brief
+	// scheduling hiccups while a full ring is delivered.
 	fanoutSlack = 160 * time.Millisecond
-	// fanoutMaxSpan bounds the queue time, so a driver that misreports a huge
-	// ring cannot make every consumer queue unbounded.
-	fanoutMaxSpan = 2 * time.Second
+	// fanoutMaxRing bounds the queue time kept for the ring and its slack, so a
+	// driver that misreports a huge ring cannot lift the queue far past
+	// fanoutMaxBytes.
+	fanoutMaxRing = 2 * time.Second
 	// fanoutMaxDepth bounds the queue in periods, since a channel allocates
 	// every slot up front: a driver that reports a tiny period would otherwise
-	// get millions of slots within fanoutMaxSpan.
+	// get millions of slots.
 	fanoutMaxDepth = 1024
 )
 
 // FanoutDepth returns the per-consumer period queue depth for a capture that
-// granted g at rate: room for the whole capture ring plus fanoutSlack, capped
-// at fanoutMaxSpan and fanoutMaxDepth, and never below fanoutBuffer. A capture
-// that resumes after a stall shorter than its ring delivers the backlog back to
-// back, and within those caps a queue this deep takes it without dropping a
-// period. A rate above math.MaxInt32 is counted as math.MaxInt32, so for such
-// a rate the caps come out shorter. A geometry the source could not report
-// gives fanoutBuffer.
-func FanoutDepth(g Geometry, rate int) int {
-	if g.PeriodFrames <= 0 || g.Periods <= 0 || rate <= 0 {
+// granted g at rate with channels opened: fanoutSpan of audio, but at most
+// fanoutMaxBytes. Where that is shorter than the capture ring plus fanoutSlack
+// (at most fanoutMaxRing), the depth covers those instead: a capture that
+// resumes after a stall shorter than its ring delivers the backlog back to
+// back, and the queue must take it without dropping a period. The depth is
+// never below fanoutBuffer nor above fanoutMaxDepth. A rate above
+// math.MaxInt32 is counted as math.MaxInt32, so for such a rate the spans come
+// out shorter. A source with a period but no ring (a file source) gets
+// fanoutSpan too; an unknown period gives fanoutBuffer.
+func FanoutDepth(g Geometry, rate, channels int) int {
+	if g.PeriodFrames <= 0 || rate <= 0 || channels <= 0 {
 		return fanoutBuffer
 	}
-	// int64 throughout, with the rate bounded so the frame counts below cannot
-	// overflow: a misreported geometry must not wrap, on 32-bit arm or not.
+	// int64 throughout, with the rate bounded and the spans in milliseconds so
+	// the frame counts below cannot overflow: a misreported geometry must not
+	// wrap, on 32-bit arm or not.
 	r := min(int64(rate), math.MaxInt32)
-	frames := func(d time.Duration) int64 { return r * int64(d) / int64(time.Second) }
-	pf, maxSpan := int64(g.PeriodFrames), frames(fanoutMaxSpan)
-	span := min(min(g.RingFrames(), maxSpan)+frames(fanoutSlack), maxSpan)
-	depth := span / pf
-	if span%pf != 0 {
-		depth++
+	frames := func(d time.Duration) int64 { return r * d.Milliseconds() / 1000 }
+	pf := int64(g.PeriodFrames)
+	periods := func(span int64) int64 { // whole periods, rounded up
+		n := span / pf
+		if span%pf != 0 {
+			n++
+		}
+		return n
 	}
-	return int(min(max(depth, fanoutBuffer), fanoutMaxDepth))
+	// The divisions are chained so no product can overflow.
+	deep := min(periods(frames(fanoutSpan)), fanoutMaxBytes/2/int64(channels)/pf)
+	slack := frames(fanoutSlack)
+	ring := periods(min(g.RingFrames(), frames(fanoutMaxRing)-slack) + slack)
+	return int(min(max(deep, ring, fanoutBuffer), fanoutMaxDepth))
 }
 
 // Fanout reads periods from one upstream Source on a single goroutine and
