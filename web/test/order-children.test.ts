@@ -73,6 +73,15 @@ test("orderChildren keeps the focus in a node it takes from another parent", () 
   }
 });
 
+test("orderChildren takes a node from the page into a parent outside it", () => {
+  const [a, card] = [new FakeNode("a"), new FakeNode("card")];
+  const p = withMoveBefore(parentWith(a));
+  p.isConnected = false;
+  const page = parentWith(card);
+  orderChildren(p as unknown as Element, [card, a] as unknown as Element[]);
+  assert.deepEqual([names(p), names(page)], [["card", "a"], []]);
+});
+
 test("orderChildren gives back the focus when its list of nodes throws part way", () => {
   const button = new FakeNode("button");
   const [a, b, card] = [new FakeNode("a"), new FakeNode("b"), new FakeNode("card", button)];

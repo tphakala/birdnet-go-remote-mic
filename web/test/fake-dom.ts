@@ -17,7 +17,8 @@ export class FakeParent {
   // moves; only withMoveBefore sets it.
   moveBefore?: (node: FakeNode, target: FakeNode | null) => void;
   readonly ownerDocument = fakeDocument;
-  readonly isConnected = true;
+  // Whether the parent is in the page.
+  isConnected = true;
 
   get firstElementChild(): FakeNode | null {
     return this.kids[0] ?? null;
@@ -55,9 +56,8 @@ export class FakeNode {
     if (inner) inner.outer = this;
   }
 
-  // isConnected is true for a node in a parent, which stands for the page.
   get isConnected(): boolean {
-    return this.parent !== null || this.outer?.isConnected === true;
+    return (this.parent ?? this.outer)?.isConnected === true;
   }
 
   contains(other: FakeNode | null): boolean {
@@ -108,11 +108,11 @@ export function parentWith(...nodes: FakeNode[]): FakeParent {
 }
 
 // withMoveBefore gives p a state-preserving moveBefore, as a browser with
-// Element.moveBefore has. Like the real one it refuses a node outside the page,
-// so a new node needs insertBefore.
+// Element.moveBefore has. Like the real one it refuses a node or a parent
+// outside the page, so a new node needs insertBefore.
 export function withMoveBefore(p: FakeParent): FakeParent {
   p.moveBefore = (node, target) => {
-    if (!node.isConnected) throw new Error("moveBefore of a node outside the page");
+    if (!node.isConnected || !p.isConnected) throw new Error("moveBefore of a node or into a parent outside the page");
     p.place(node, target);
   };
   return p;
