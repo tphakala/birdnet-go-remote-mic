@@ -126,8 +126,8 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   the update modal over an open confirm, ends the update and shows it again
   (`MockServer.setUpdatePhase`, or `POST /__mock/update?phase=installing` on a
   running mock while the Update confirm is open). It also
-  opens a device settings panel in every combination (audited with its codec
-  mode list open, plus a check that it stays inside its card), and checks once
+  opens a device settings panel in every combination (audited, plus a check
+  that it stays inside its card), and checks once
   that the Stream Status table fits its scroll box at 768 px, that the settings
   form's selects are labelled and drive the other fields, and that a form keeps
   its focus when its card moves or is rebuilt, with and without `moveBefore`
@@ -164,9 +164,10 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   (the notification stays in the bell and the Events log). Updates must not
   steal or drop focus.
 - A choice from a list is a native `<select class="field-input">` with plain
-  text options and a `<label for>`. The browser draws the arrow and the list;
-  `styles.css` styles the open list only inside
-  `@supports (appearance: base-select)`.
+  text options and a `<label for>`. The browser draws the open list. Do not
+  style it with `appearance: base-select`: no method closes such a list, so it
+  outlives a view change, and in WebKit a click from it into a text field puts
+  the focus back on the select.
 - The header popups (theme menu, notification panel) stay on `MenuController`
   and `PopoverController`, not the Popover API (#157): a native popover stays
   open when focus Tabs out or the route changes, does not return focus in

@@ -194,12 +194,12 @@ const PAIRS: Pair[] = [
   { what: "danger button label (hover)", fg: "--btn-danger-fg", bg: ["--btn-danger-bg-hover"], min: AA },
 
   // Body copy on each of the three opaque grounds.
-  { what: "primary text on a card (and a select's open list)", fg: "--text-primary", bg: ["--bg-surface"], min: AA },
+  { what: "primary text on a card (and a select's options)", fg: "--text-primary", bg: ["--bg-surface"], min: AA },
   { what: "primary text on the page (About system details)", fg: "--text-primary", bg: ["--bg-page"], min: AA },
   { what: "primary text on the app ground", fg: "--text-primary", bg: ["--bg-app"], min: AA },
   { what: "secondary text on a card (and the menu item icon)", fg: "--text-secondary", bg: ["--bg-surface"], min: SMALL_TEXT },
   { what: "secondary text on a raised card", fg: "--text-secondary", bg: ["--bg-surface-raised"], min: SMALL_TEXT },
-  { what: "primary text on a raised card (hovered menu item or select option, inline code, toast message)", fg: "--text-primary", bg: ["--bg-surface-raised"], min: AA },
+  { what: "primary text on a raised card (hovered menu item, inline code, toast message)", fg: "--text-primary", bg: ["--bg-surface-raised"], min: AA },
   { what: "secondary text on the app ground", fg: "--text-secondary", bg: ["--bg-app"], min: SMALL_TEXT },
 
   // Muted text is the 12px label size and the 11px meter scale, so it is the
@@ -227,7 +227,7 @@ const PAIRS: Pair[] = [
   // The login/confirm modal status line is the same pair as the tag.
   { what: "accent tag label (and modal status text)", fg: "--accent-cyan-text", bg: ["--bg-surface", "--accent-cyan-bg"], min: AA },
   { what: "accent label on a raised card (hovered chip in an unread Events row)", fg: "--accent-cyan-text", bg: ["--bg-surface-raised", "--accent-cyan-bg"], min: AA },
-  { what: "accent label on a card (license disclosure link, update headline, select check mark)", fg: "--accent-cyan-text", bg: ["--bg-surface"], min: AA },
+  { what: "accent label on a card (license disclosure link, update headline)", fg: "--accent-cyan-text", bg: ["--bg-surface"], min: AA },
 
   // The ultrasonic (PCM L16) tag, same shape as the accent tag.
   { what: "ultrasonic tag label", fg: "--ultrasonic-text", bg: ["--bg-surface", "--ultrasonic-bg"], min: AA },
@@ -262,7 +262,7 @@ const PAIRS: Pair[] = [
   // Menu button popover (the header theme menu): the item icons and the
   // hovered or focused item's label reuse pairs above; the accent check mark
   // marks the chosen one.
-  { what: "menu and select check mark (hover)", fg: "--accent-cyan-text", bg: ["--bg-surface-raised"], min: AA_NON_TEXT },
+  { what: "menu check mark (hover)", fg: "--accent-cyan-text", bg: ["--bg-surface-raised"], min: AA_NON_TEXT },
 
   // About page: license texts sit on the page ground inside a card (the system
   // details, file names, inline code and disclosure link reuse pairs above).

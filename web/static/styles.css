@@ -1198,56 +1198,10 @@ textarea.field-input {
 select.field-input {
   cursor: pointer;
 }
-/* A browser that draws the list itself paints it on the select's background,
+/* The browser draws the open list, and paints it on the select's background,
    where the translucent tint of an invalid field leaves light text on pink. */
 select.field-input option {
   background: var(--bg-surface);
-}
-
-/* Where the browser can style a select's open list, it takes the header menu's
-   look (.menu-popover, .menu-item); elsewhere the browser's own list opens. Keep
-   ::picker(select) out of selector lists with plain selectors: a browser that
-   does not know it drops the whole rule. */
-@supports (appearance: base-select) {
-  select.field-input {
-    appearance: base-select;
-    align-items: center;
-    /* A long label wraps on a narrow screen, not pushing the arrow out. */
-    white-space: normal;
-  }
-  select.field-input::picker(select) {
-    appearance: base-select;
-    /* As wide as the select, so a long option wraps instead of running off a
-       narrow screen. */
-    max-inline-size: anchor-size(self-inline);
-    margin-block: 6px;
-    padding: 4px;
-    color: var(--text-primary);
-    background: var(--bg-surface);
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-lg);
-  }
-  select.field-input option {
-    min-height: var(--control-h-md);
-    /* With the list's border and padding, the text starts where the closed
-       control's does. The block padding shows only on an option that wraps. */
-    padding: 4px 8px;
-    border-radius: var(--radius-sm);
-    white-space: normal;
-  }
-  select.field-input option + option {
-    margin-block-start: 2px;
-  }
-  select.field-input option:hover,
-  select.field-input option:focus-visible {
-    background: var(--bg-surface-raised);
-  }
-  select.field-input option::checkmark {
-    order: 1;
-    margin-inline-start: auto;
-    color: var(--accent-cyan-text);
-  }
 }
 
 .field-input:focus {
@@ -1732,7 +1686,6 @@ input[type="checkbox"]:checked + .switch-track .switch-thumb {
 .notif-panel-all:focus-visible,
 .clip-latch-btn:focus-visible,
 .menu-item:focus-visible,
-select.field-input option:focus-visible,
 .license-summary:focus-visible,
 .license-text-summary:focus-visible,
 .license-text:focus-visible,

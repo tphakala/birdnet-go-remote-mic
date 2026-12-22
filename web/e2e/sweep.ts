@@ -15,19 +15,19 @@
 //   - an Available Devices card patched in place: after the device's name and
 //     capabilities change between polls, a selection in its id row survives and
 //     the card shows the new text (also once);
-//   - the focus and the open list in a device card's settings form while the
-//     card moves or is rebuilt, with Element.moveBefore and, as in Safari,
-//     without it (also once);
-//   - the settings form's selects: their labels and descriptions, keyboard
-//     picks, and what a codec mode change does to the other fields (also once);
+//   - the focus in a device card's settings form while the card moves or is
+//     rebuilt, with Element.moveBefore and, as in Safari, without it (also
+//     once);
+//   - the settings form's selects: their labels and descriptions, and what a
+//     pick in each does to the other fields (also once);
 //   - the native <dialog> modals: the confirm dialog open (audited like a view,
 //     in every combination), and, once, that Cancel takes focus, Escape and an
 //     outside click close a confirm and return focus, the access-token
 //     prompt and the restart modal stay open under Escape, and the update modal
 //     closes an open confirm, goes when the update fails and shows again;
 //   - the settings panel of the first device card and of the file: device's
-//     card open (audited like a view, in every combination, the first with its
-//     codec mode list open), and that nothing in it passes its card's right edge;
+//     card open (audited like a view, in every combination), and that nothing
+//     in it passes its card's right edge;
 //   - once, at a tablet width, that the Stream Status table fits its scroll
 //     box with the mock's long file: device id in it.
 //
@@ -371,7 +371,7 @@ function auditContrast(opts: { scope: string | null; smallTokens: string[]; aa: 
     } else if (tag === "SELECT") {
       const sel = el as HTMLSelectElement;
       text = sel.selectedOptions[0]?.textContent ?? "";
-    } else if (tag === "SCRIPT" || tag === "STYLE" || tag === "svg") {
+    } else if (tag === "SCRIPT" || tag === "STYLE" || tag === "OPTION" || tag === "svg") {
       continue;
     } else {
       for (const n of el.childNodes) if (n.nodeType === Node.TEXT_NODE) text += n.textContent ?? "";
@@ -400,12 +400,9 @@ function auditContrast(opts: { scope: string | null; smallTokens: string[]; aa: 
       continue;
     }
 
-    // An option has a box only in an open base-select list, which paints in the
-    // top layer on the select's ::picker, not on the select's ancestors.
-    const select = tag === "OPTION" ? el.closest("select") : null;
     const path: HTMLElement[] = [];
-    for (let cur: HTMLElement | null = el; cur; cur = cur === select ? null : cur.parentElement) path.unshift(cur);
-    const styles = path.map((e) => getComputedStyle(e, e === select ? "::picker(select)" : null));
+    for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) path.unshift(cur);
+    const styles = path.map((e) => getComputedStyle(e));
     // A filter or blend mode on the text or anything under it, or a backdrop
     // filter with no opaque background between it and the text, changes the
     // colours this model composites; such text is skipped and counted, never
@@ -1080,11 +1077,10 @@ async function pollNow(page: Page): Promise<void> {
   });
 }
 
-// checkMovedCardFocus opens a list in a device card's settings form and checks
-// what is left of it after the card moved (the device order changed) and after
-// it was rebuilt around the form (its device was unplugged). With
-// Element.moveBefore the list stays open. Without it, as in Safari, the move
-// closes the list, and the focus its option held goes to the select. It uses the
+// checkMovedCardFocus focuses the codec mode select in a device card's settings
+// form and checks that it still has the focus after the card moved (the device
+// order changed) and after it was rebuilt around the form (its device was
+// unplugged), with Element.moveBefore and without it, as in Safari. It uses the
 // last card, because the others move around the first one, and ends by reloading
 // the page, which brings moveBefore back.
 async function checkMovedCardFocus(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
@@ -1092,43 +1088,31 @@ async function checkMovedCardFocus(page: Page, server: MockServer, findings: Fin
   const fail = (key: string, detail: string): void => {
     findings.push({ kind: "focus", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
   };
-  const form = "#channel-rack .device-settings";
   const first = "#channel-rack .rack-card:first-of-type";
   const last = "#channel-rack .rack-card:last-of-type";
   const meters = ".meter-track-wrapper";
+  const mode = "#channel-rack .device-settings [id$='-mode']";
   const change = async (edit: DevicesEdit | undefined, done: string): Promise<void> => {
     server.editDevices(edit);
     await pollNow(page);
     await page.waitForSelector(done, { state: "attached", timeout: RECOVERY_MS });
   };
-  // list says whether the codec mode list is open and where the focus is.
-  const list = (): Promise<string> =>
-    page.evaluate((sel: string) => {
-      const select = document.querySelector(sel);
-      const active = document.activeElement;
-      const focus = active === select ? "the select" : select?.contains(active) ? "an option" : active?.tagName;
-      return `${select?.matches(":open") ? "open" : "closed"}, focus on ${focus}`;
-    }, `${form} [id$="-mode"]`);
   try {
     await page.evaluate(() => {
       location.hash = "#/dashboard";
     });
     await page.waitForSelector(`${last} ${meters}`, { state: "visible", timeout: RECOVERY_MS });
     await page.click(`${last} .card-settings-toggle`);
-    for (const [how, want] of [["with moveBefore", "open, focus on an option"], ["without moveBefore", "closed, focus on the select"]] as const) {
+    for (const how of ["with moveBefore", "without moveBefore"]) {
       if (how === "without moveBefore") await page.evaluate(() => delete (Element.prototype as Partial<Element>).moveBefore);
       for (const [what, edit, done] of [
         ["moved", { reverse: true }, `${first} .device-settings`],
         ["rebuilt", { reverse: true, unplugged: true }, `${first}:not(:has(${meters})) .device-settings`],
       ] as const) {
-        await page.focus(`${form} [id$="-mode"]`);
-        await page.keyboard.press("Space");
-        const before = await list();
-        if (before !== "open, focus on an option") fail("not set up", `the codec mode list did not open: ${before}`);
+        await page.focus(mode);
         await change(edit, done);
-        const after = await list();
-        if (after !== want) fail(`${what} ${how}`, `the open codec mode list in a card ${what} ${how} is ${after}, want ${want}`);
-        await page.keyboard.press("Escape");
+        const kept = await page.evaluate((sel: string) => document.activeElement === document.querySelector(sel), mode);
+        if (!kept) fail(`${what} ${how}`, `the codec mode select lost the focus in a card ${what} ${how}`);
       }
       await change(undefined, `${last}:has(${meters}) .device-settings`);
     }
@@ -1140,13 +1124,12 @@ async function checkMovedCardFocus(page: Page, server: MockServer, findings: Fin
   }
 }
 
-// checkSettingsSelects drives the settings form's native selects from the
-// keyboard: their labels and descriptions (on the first card, whose two streams
-// add the streams note), that a pick in each marks a fresh form dirty (each on
-// another card, so nothing reloads), and, on a card whose bitrate follows the
-// default, an invalid rate, the codec mode's effect on the other fields, the
-// default bitrate until one is picked by hand, and a list left open while
-// another view shows.
+// checkSettingsSelects drives the settings form's native selects: their labels
+// and descriptions (on the first card, whose two streams add the streams note),
+// that a pick in each marks a fresh form dirty (each on another card, so nothing
+// reloads), and, on a card whose bitrate follows the default, an invalid rate,
+// the codec mode's effect on the other fields, and the default bitrate until one
+// is picked by hand.
 async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<void> {
   const where = "settings selects";
   const fail = (key: string, detail: string): void => {
@@ -1162,11 +1145,8 @@ async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<vo
     await page.click(toggle);
     await page.waitForSelector(id("rate"), { state: "visible", timeout: RECOVERY_MS });
   };
-  // pick opens a select and chooses the next or previous option, all from the
-  // keyboard.
-  const pick = async (name: string, arrow: "ArrowDown" | "ArrowUp"): Promise<void> => {
-    await page.focus(id(name));
-    for (const key of ["Space", arrow, "Enter"]) await page.keyboard.press(key);
+  const pick = async (name: string, value: string): Promise<void> => {
+    await page.selectOption(id(name), value);
   };
   // state reads the fields a select can change, as one comparable string.
   const state = (): Promise<string> =>
@@ -1199,16 +1179,16 @@ async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<vo
     if (wiring !== want) fail("labels", `the selects are labelled and described as "${wiring}", want "${want}"`);
 
     await expect("opening", "opus, rate 48000, bitrate 96000, clean");
-    await pick("bitrate", "ArrowUp");
+    await pick("bitrate", "64000");
     await expect("a bitrate pick", "opus, rate 48000, bitrate 64000, dirty");
     await open("file:");
     await expect("opening the file source", "opus, rate 48000, bitrate 128000, clean");
-    await pick("mode", "ArrowDown");
+    await pick("mode", "pcm");
     await expect("a mode pick", "pcm, rate 48000, no bitrate, dirty");
     // Hedge: Opus, one of two channels, the default bitrate.
     await open("usb:0c76:161f");
     await expect("opening Hedge", "opus, rate 48000, bitrate 128000, clean");
-    await pick("rate", "ArrowDown");
+    await pick("rate", "88200");
     await expect("an 88.2 kHz pick in Opus", "opus, rate 88200 invalid, bitrate 128000, dirty");
     await page.click(`${card} .settings-actions .btn-primary`);
     const rejected = await page.evaluate((s: { rate: string; name: string }) => {
@@ -1221,27 +1201,15 @@ async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<vo
     }, { rate: id("rate"), name: id("name") });
     if (!rejected.focused) fail("rejected save focus", "Save with an invalid rate did not move focus to the rate select");
     if (!rejected.marked) fail("invalid rate look", "an invalid rate select looks like a valid text field");
-    await pick("mode", "ArrowDown");
+    await pick("mode", "pcm");
     await expect("a switch to PCM", "pcm, rate 88200, no bitrate, dirty");
-    await pick("mode", "ArrowUp");
+    await pick("mode", "opus");
     await expect("a switch back to Opus", "opus, rate 48000, bitrate 128000, dirty");
     await page.click(`${card} .channel-checkbox:nth-child(2)`);
     await expect("adding a channel", "opus, rate 48000, bitrate 256000, dirty");
-    await pick("bitrate", "ArrowUp");
+    await pick("bitrate", "192000");
     await page.click(`${card} .channel-checkbox:nth-child(2)`);
     await expect("picking a bitrate and removing the channel", "opus, rate 48000, bitrate 192000, dirty");
-
-    // Leave the view with a list open, as Back does, and return.
-    await page.focus(id("mode"));
-    await page.keyboard.press("Space");
-    for (const view of ["system", "dashboard"]) {
-      await page.evaluate((v: string) => {
-        location.hash = `#/${v}`;
-      }, view);
-      await page.waitForSelector(`#view-${view}`, { state: "visible", timeout: RECOVERY_MS });
-    }
-    const listed = await page.evaluate((sel: string) => document.querySelector(`${sel} option`)?.checkVisibility() === true, id("mode"));
-    if (listed) fail("list left open", "the codec mode list, open when the view was left, is open again after returning");
   } catch (err) {
     fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
@@ -1445,10 +1413,8 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
     // audited like a view, plus a check that it stays inside its card: at
     // 320 px and a 16 px font the Save button once ended 10 px past its card
     // while the page stayed 320 px wide, which the page overflow check cannot
-    // see. With list set the codec mode list is open meanwhile: its options are
-    // inside the panel, so the same audits cover them, and it paints in the top
-    // layer, so it hides nothing from them. The list is the same on every card.
-    const checkSettingsPanel = async (toggle: string, where: string, list = false): Promise<void> => {
+    // see.
+    const checkSettingsPanel = async (toggle: string, where: string): Promise<void> => {
       const card = ".rack-card.expanded";
       try {
         await page.click(toggle);
@@ -1461,22 +1427,11 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
         await ready("dashboard");
         return;
       }
-      if (list) {
-        const mode = `${card} select[id$="-mode"]`;
-        try {
-          await page.focus(mode);
-          await page.keyboard.press("Space");
-          await page.waitForSelector(`${mode} option`, { state: "visible", timeout: RECOVERY_MS });
-        } catch {
-          findings.push({ kind: "render", where, key: `${where}: mode list did not open`, detail: "the codec mode select could not be opened" });
-        }
-      }
       await check(where, `${card} .card-settings`);
       const c = await page.evaluate(auditContained, { box: card, scope: `${card} .card-settings` });
       if (c.checked === 0) {
         findings.push({ kind: "render", where, key: `${where}: nothing measured`, detail: "the open settings panel had no visible element to measure against its card" });
       }
-      if (list) await page.keyboard.press("Escape");
       for (const o of c.offenders) {
         findings.push({ kind: "overflow", where, key: `${o.selector} past its card`, detail: `${o.selector} right ${o.right}px > card right ${c.boxRight}px` });
       }
@@ -1561,7 +1516,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
         }
         // The first card, and the file: device's card, whose form carries the
         // longer file source hints (its id tooltip names the file: id).
-        await checkSettingsPanel("#channel-rack .rack-card .card-settings-toggle", "settings panel open", true);
+        await checkSettingsPanel("#channel-rack .rack-card .card-settings-toggle", "settings panel open");
         await checkSettingsPanel(`#channel-rack .rack-card:has([title*=": file:"]) .card-settings-toggle`, "file settings panel open");
       }
     }
