@@ -37,7 +37,26 @@ func (l *scriptedListener) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
-func (l *scriptedListener) Close() error   { close(l.closed); return nil }
+// checkClosed fails the test if serve returned with the listener still open.
+func (l *scriptedListener) checkClosed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-l.closed:
+	default:
+		t.Error("serve returned with its listener open")
+	}
+}
+
+// closeTime is how long Close takes on the bubble's clock, so that a serve which
+// does not wait for it returns with the listener open every time.
+const closeTime = time.Millisecond
+
+func (l *scriptedListener) Close() error {
+	time.Sleep(closeTime)
+	close(l.closed)
+	return nil
+}
+
 func (l *scriptedListener) Addr() net.Addr { return &net.TCPAddr{} }
 
 // acceptError wraps errno the way net's Accept does.
@@ -80,7 +99,7 @@ func TestServeRetriesTransientAcceptErrors(t *testing.T) {
 }
 
 // TestServeCancelDuringAcceptRetry pins that cancellation ends the wait before
-// a retry at once, as a clean shutdown.
+// a retry at once, as a clean shutdown that leaves the listener closed.
 func TestServeCancelDuringAcceptRetry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -92,9 +111,10 @@ func TestServeCancelDuringAcceptRetry(t *testing.T) {
 		if err := New(Config{}).serve(ctx, ln); err != nil {
 			t.Errorf("serve: got %v, want nil", err)
 		}
-		if got := time.Since(start); got != cancelAt {
-			t.Errorf("serve returned after %v, want %v", got, cancelAt)
+		if got, want := time.Since(start), cancelAt+closeTime; got != want {
+			t.Errorf("serve returned after %v, want %v", got, want)
 		}
+		ln.checkClosed(t)
 	})
 }
 
@@ -111,7 +131,8 @@ func TestListenAndServeReturnsNilWhenCancelled(t *testing.T) {
 }
 
 // TestServeReturnsPermanentAcceptError pins that an error that is not transient
-// still ends the server, so systemd restarts the appliance.
+// still ends the server, so systemd restarts the appliance, and that it leaves
+// the listener closed.
 func TestServeReturnsPermanentAcceptError(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -122,6 +143,7 @@ func TestServeReturnsPermanentAcceptError(t *testing.T) {
 		if err := New(Config{Listener: listener}).serve(ctx, ln); !errors.Is(err, syscall.EINVAL) {
 			t.Errorf("serve: got %v, want EINVAL", err)
 		}
+		ln.checkClosed(t)
 		if listener.acceptFailures != 0 {
 			t.Errorf("AcceptFailed calls: got %d, want 0", listener.acceptFailures)
 		}

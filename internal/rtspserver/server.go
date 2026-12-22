@@ -164,13 +164,19 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	return s.serve(ctx, ln)
 }
 
-// serve is ListenAndServe on an open listener, which it closes when ctx is
-// cancelled.
+// serve is ListenAndServe on an open listener, which is closed when serve
+// returns.
 func (s *Server) serve(ctx context.Context, ln net.Listener) error {
-	go func() {
-		<-ctx.Done()
+	// A cancelled ctx has to close the listener to end a blocked Accept. serve
+	// waits for that close, so its address is free again when it returns.
+	closing, stop := context.WithCancel(ctx)
+	var closer sync.WaitGroup
+	closer.Go(func() {
+		<-closing.Done()
 		_ = ln.Close()
-	}()
+	})
+	defer closer.Wait()
+	defer stop()
 	var delay time.Duration
 	for {
 		conn, err := ln.Accept()
