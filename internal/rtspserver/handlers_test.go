@@ -2,7 +2,6 @@ package rtspserver
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net"
 	"strings"
@@ -30,6 +29,9 @@ func defaultTrack() *Track {
 	return &Track{Path: testPath, SDP: testSDP, PayloadType: 96, Feed: NewFeed()}
 }
 
+// startServer serves tracks on a random loopback port until the test ends, and
+// returns the address and the server.
+//
 //nolint:gocritic // test helper; Config by value is fine.
 func startServer(t *testing.T, cfg Config, tracks ...*Track) (string, *Server) {
 	t.Helper()
@@ -38,16 +40,13 @@ func startServer(t *testing.T, cfg Config, tracks ...*Track) (string, *Server) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go srv.serveConn(context.Background(), conn)
+	served := make(chan error, 1)
+	go func() { served <- srv.serve(t.Context(), ln) }()
+	t.Cleanup(func() {
+		if err := <-served; err != nil {
+			t.Errorf("serve: got %v, want nil", err)
 		}
-	}()
+	})
 	return ln.Addr().String(), srv
 }
 
@@ -335,9 +334,10 @@ func TestRemovedTrack404(t *testing.T) {
 // recordingListener captures the Listener callbacks the server makes, safe for
 // the read goroutine to write and the test goroutine to read.
 type recordingListener struct {
-	mu    sync.Mutex
-	conns []connEvent
-	disc  []discEvent
+	mu             sync.Mutex
+	conns          []connEvent
+	disc           []discEvent
+	acceptFailures int
 }
 
 type connEvent struct {
@@ -361,6 +361,12 @@ func (r *recordingListener) ClientDisconnected(path, remote string, reason Disco
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.disc = append(r.disc, discEvent{path: path, remote: remote, reason: reason})
+}
+
+func (r *recordingListener) AcceptFailed(error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.acceptFailures++
 }
 
 func (r *recordingListener) connectCount() int {

@@ -42,29 +42,13 @@ func sineSource(periods, periodFrames, rate int) (source audio.Source, pcm []byt
 	return audio.NewFakeSource(rate, 1, src), all
 }
 
-// serveWith starts a server bound to a random port, feeding it from frames, and
-// returns the listen address.
+// serveWith is startServer for one track, for a test that needs only the address.
 //
 //nolint:gocritic // test helper; Config by value is fine.
 func serveWith(t *testing.T, cfg Config, tr *Track) string {
 	t.Helper()
-	srv := New(cfg, tr)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(func() { cancel(); _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go srv.serveConn(ctx, conn)
-		}
-	}()
-	return ln.Addr().String()
+	addr, _ := startServer(t, cfg, tr)
+	return addr
 }
 
 func TestEndToEndAgainstIngestClientL16(t *testing.T) {

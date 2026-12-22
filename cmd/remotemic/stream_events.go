@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"sync"
 	"time"
@@ -29,21 +30,30 @@ const (
 	// quiet window, and a client that recovers into a steady connection (its
 	// reconnect lands inside the quiet window and is suppressed) or gives up
 	// entirely sends no such connect, so without this sweep the warning would stay
-	// pinned. The interval only bounds how long past flapQuiet a stale warning
-	// lingers, so it is coarse.
+	// pinned. The interval only bounds how long past flapQuiet, or acceptQuiet, a
+	// stale warning lingers, so it is coarse.
 	flapSweepInterval = 30 * time.Second
+	// acceptQuiet is how long the RTSP listener must go without a failed accept
+	// before a sweep takes it as recovered. It retries about once a second while
+	// it fails, so silence means that an attempt worked or that it waits for the
+	// next client.
+	acceptQuiet = 20 * time.Second
 )
 
-// streamEvents adapts rtspserver's playing-client callbacks into notification
-// center entries. It implements rtspserver.Listener. It keeps one flap detector
-// per RTSP path and client host: while a client is flapping it publishes a
-// single warning instead of the churn of connect/disconnect infos.
+// acceptFailingKey keys the condition raised while the RTSP listener cannot
+// accept new clients.
+const acceptFailingKey = "rtsp-accept-failing"
+
+// streamEvents adapts rtspserver's playing-client and accept callbacks into
+// notification center entries. It implements rtspserver.Listener. It keeps one
+// flap detector per RTSP path and client host: while a client is flapping it
+// publishes a single warning instead of the churn of connect/disconnect infos.
 // Several clients play one path at once, so the detector is keyed by host too:
 // two hosts reconnecting in turn do not add up to a flap. Two clients on one
 // host share a detector, since RTSP carries no stable client identity. Its
-// methods run on RTSP session read goroutines, so they only touch
-// mutex-guarded per-(path, host) state and publish (a non-blocking send inside
-// the Center); they never block.
+// methods run on RTSP session read goroutines and the accept goroutine, so they
+// only touch mutex-guarded state and publish (a non-blocking send inside the
+// Center); they never block.
 type streamEvents struct {
 	pub   notify.Publisher
 	clock func() time.Time
@@ -56,6 +66,8 @@ type streamEvents struct {
 	// currently flapping (and so per-connection infos are suppressed) is read
 	// straight from the detector via Flap.Active.
 	paths map[flapID]*notify.Flap
+	// accept is active from a failed accept until none has failed for acceptQuiet.
+	accept *notify.Hysteresis
 }
 
 // flapID identifies one flap detector: a stream path and the host (no port) a
@@ -84,7 +96,7 @@ func newStreamEvents(pub notify.Publisher, clock func() time.Time) *streamEvents
 	if clock == nil {
 		clock = time.Now
 	}
-	return &streamEvents{pub: pub, clock: clock, sweepInterval: flapSweepInterval, paths: map[flapID]*notify.Flap{}}
+	return &streamEvents{pub: pub, clock: clock, sweepInterval: flapSweepInterval, paths: map[flapID]*notify.Flap{}, accept: notify.NewHysteresis(0, acceptQuiet)}
 }
 
 // streamFlapKey is the condition key for a flapping-client warning on a path from
@@ -155,11 +167,36 @@ func (s *streamEvents) ClientDisconnected(path, remote string, reason rtspserver
 	s.pub.Publish(clientDisconnected(path, remote, reason))
 }
 
-// Run ages out flap warnings whose client has settled or gone away, and prunes
-// idle detectors, on a fixed interval until ctx is done. Flap.Event only clears on
-// the next connect after the quiet window; a client that recovers into a steady
-// connection or gives up never sends that connect, so without this sweep the
-// warning would stay pinned for the rest of the process. A device removed by a
+// AcceptFailed records a failed accept on the RTSP listener. The first of a
+// streak raises one warning; the rest only hold off the recovery, which sweep
+// reports.
+func (s *streamEvents) AcceptFailed(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.clock()
+	first := s.accept.Observe(now, true) == notify.TransitionOnset
+	// The quiet time starts now, not at the next sweep.
+	s.accept.Observe(now, false)
+	if !first {
+		return
+	}
+	log.Printf("rtsp: accepting clients failed: %v (retrying, new clients may not get in)", err)
+	s.pub.Onset(notify.Notification{
+		Severity: notify.SeverityWarning,
+		Category: notify.CategoryStream,
+		Key:      acceptFailingKey,
+		Source:   applianceSource,
+		Title:    "New clients may not get in",
+		Message:  fmt.Sprintf("The RTSP server failed to accept connections (%v). It keeps retrying, which does not disconnect the clients already playing.", err),
+	})
+}
+
+// Run ages out flap warnings whose client has settled or gone away, prunes idle
+// detectors, and reports the recovery of a failing listener, on a fixed interval
+// until ctx is done. Flap.Event only clears on the next connect after the quiet
+// window; a client that recovers into a steady connection or gives up never sends
+// that connect, so without this sweep the warning would stay pinned for the rest
+// of the process. A device removed by a
 // hot reload while flapping is handled the same way: no more connects arrive, the
 // quiet window elapses, and the sweep clears and drops the detector.
 func (s *streamEvents) Run(ctx context.Context) {
@@ -175,11 +212,20 @@ func (s *streamEvents) Run(ctx context.Context) {
 	}
 }
 
-// sweep clears any flap whose quiet window has elapsed with no further connect
-// and drops detectors that have gone idle.
+// sweep clears any flap whose quiet window has elapsed with no further connect,
+// drops detectors that have gone idle, and clears the accept warning once no
+// accept has failed for acceptQuiet.
 func (s *streamEvents) sweep(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.accept.Observe(now, false) == notify.TransitionClear {
+		log.Printf("rtsp: no failed accept for %v, new clients should get in again", acceptQuiet)
+		s.pub.Clear(acceptFailingKey, notify.Notification{
+			Severity: notify.SeverityInfo,
+			Title:    "New clients should get in again",
+			Message:  fmt.Sprintf("The RTSP server has not failed to accept a connection for %v", acceptQuiet),
+		})
+	}
 	for id, flap := range s.paths {
 		if flap.Sweep(now) == notify.TransitionClear {
 			s.pub.Clear(streamFlapKey(id), flapSettled(id))

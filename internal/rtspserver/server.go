@@ -6,8 +6,11 @@ package rtspserver
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/tphakala/birdnet-go-remote-mic/internal/auth"
@@ -30,9 +33,9 @@ type Config struct {
 	Auth *auth.Guard
 
 	// Listener, when non-nil, observes playing-client connect and disconnect
-	// transitions (see Listener). A nil Listener disables the hooks; the cmd
-	// adapter supplies one that turns them into notification-center entries with
-	// flap suppression.
+	// transitions and failed accepts (see Listener). A nil Listener disables the
+	// hooks; the cmd adapter supplies one that turns them into notification-center
+	// entries with flap suppression.
 	Listener Listener
 }
 
@@ -54,15 +57,21 @@ const (
 	DisconnectEvicted
 )
 
-// Listener observes the RTSP playing-client lifecycle: a client starts playing
-// on its first PLAY (ClientConnected) and its session ends at connection
-// cleanup (ClientDisconnected). Both methods run on the session's read
-// goroutine, so an implementation must return promptly and must not block. Only
-// a session that reached PLAY reports a disconnect; a SETUP that never played
-// reports nothing.
+// Listener observes the RTSP playing-client lifecycle and the accept loop: a
+// client starts playing on its first PLAY (ClientConnected) and its session ends
+// at connection cleanup (ClientDisconnected). Those two run on the session's read
+// goroutine and AcceptFailed on the accept goroutine, so an implementation must
+// return promptly and must not block. Only a session that reached PLAY reports a
+// disconnect; a SETUP that never played reports nothing.
 type Listener interface {
 	ClientConnected(path, remote string)
 	ClientDisconnected(path, remote string, reason DisconnectReason)
+	// AcceptFailed reports a transient Accept error: no new client gets in
+	// until a retry succeeds. It is called for every failed attempt, about a
+	// second apart at most while they last. No call reports the recovery: a much
+	// longer silence means that an attempt worked or that Accept waits for the
+	// next client.
+	AcceptFailed(err error)
 }
 
 // Track is one device's stream: its RTSP path, DESCRIBE body, payload type and
@@ -139,24 +148,79 @@ func (s *Server) HasTrack(path string) bool {
 	return s.lookup(path) != nil
 }
 
-// ListenAndServe listens on cfg.Listen and serves until ctx is cancelled.
+// The wait before Accept is retried after a transient error: it starts at the
+// minimum, doubles up to the maximum, and starts over after a success.
+const (
+	acceptRetryMin = 5 * time.Millisecond
+	acceptRetryMax = time.Second
+)
+
+// ListenAndServe listens on cfg.Listen and serves until ctx is cancelled. A
+// transient Accept error is retried and reported to cfg.Listener; any other
+// error is returned.
 func (s *Server) ListenAndServe(ctx context.Context) error {
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
 		return err
 	}
-	go func() {
-		<-ctx.Done()
+	return s.serve(ctx, ln)
+}
+
+// serve is ListenAndServe on an open listener, which is closed when serve
+// returns.
+func (s *Server) serve(ctx context.Context, ln net.Listener) error {
+	// A cancelled ctx has to close the listener to end a blocked Accept. serve
+	// waits for that close, so its address is free again when it returns.
+	closing, stop := context.WithCancel(ctx)
+	var closer sync.WaitGroup
+	closer.Go(func() {
+		<-closing.Done()
 		_ = ln.Close()
-	}()
+	})
+	defer closer.Wait()
+	defer stop()
+	var delay time.Duration
 	for {
 		conn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil //nolint:nilerr // Accept failed because ctx cancellation closed the listener: a clean shutdown, not an error.
-			}
+		if err == nil {
+			delay = 0
+			go s.serveConn(ctx, conn)
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr // Accept failed because ctx cancellation closed the listener: a clean shutdown, not an error.
+		}
+		if !transientAcceptError(err) {
 			return err
 		}
-		go s.serveConn(ctx, conn)
+		s.acceptFailed(err)
+		delay = min(max(2*delay, acceptRetryMin), acceptRetryMax)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
 	}
+}
+
+// acceptFailed reports a transient Accept error to the listener, if any. It
+// recovers a panic there, which would otherwise end every stream.
+func (s *Server) acceptFailed(err error) {
+	if s.cfg.Listener == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("rtsp: reporting a failed accept panicked: %v", r)
+		}
+	}()
+	s.cfg.Listener.AcceptFailed(err)
+}
+
+// transientAcceptError reports whether Accept failed because the process or the
+// system is out of descriptors or memory, which can pass without a new listener.
+// net.Error.Temporary is deprecated and false for ENOBUFS and ENOMEM.
+func transientAcceptError(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.ENOMEM)
 }
