@@ -467,6 +467,7 @@ export interface AvailableEdit {
 export interface DevicesEdit {
   reverse?: boolean;
   unplugged?: boolean;
+  supportedChannels?: number[];
 }
 
 export interface MockServer {
@@ -483,8 +484,9 @@ export interface MockServer {
   // called again; no argument puts the fixture back.
   editAvailable(edit?: AvailableEdit): void;
   // editDevices changes the devices the way a poll would find them changed
-  // (listed in reverse order, as after a config change; every one unplugged),
-  // until it is called again; no argument puts the fixture back.
+  // (listed in reverse order, as after a config change; every one unplugged, or
+  // on hardware with other channels), until it is called again; no argument puts
+  // the fixture back.
   editDevices(edit?: DevicesEdit): void;
   // requireAuth makes every API request except /api/v1/healthz answer 401, as
   // an appliance with an access token does for a client without it, until it is
@@ -713,9 +715,9 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
   }
 
   function editDevices(edit?: DevicesEdit): void {
-    const { reverse, unplugged } = edit ?? {};
-    const ordered = reverse ? DEVICES.toReversed() : DEVICES;
-    devices = unplugged ? ordered.map((d) => ({ ...d, state: "failed", downCause: "disconnected" })) : ordered;
+    const { reverse, unplugged, ...hardware } = edit ?? {};
+    const down: Partial<Device> = unplugged ? { state: "failed", downCause: "disconnected" } : {};
+    devices = (reverse ? DEVICES.toReversed() : DEVICES).map((d) => ({ ...d, ...hardware, ...down }));
   }
 
   function pushNotification(): void {

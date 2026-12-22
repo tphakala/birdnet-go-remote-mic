@@ -1,4 +1,4 @@
-import { button, copyText, h, ICON_COPY, setFieldError, switchControl } from "../lib/ui.ts";
+import { button, copyText, h, ICON_COPY, setFieldError, setHidden, switchControl } from "../lib/ui.ts";
 import {
   DEVICE_FIELD_LABELS,
   MAX_NAME_LEN,
@@ -87,12 +87,19 @@ export class DeviceSettingsForm {
   // order. The stream carries the checked channels; their 1-based numbers are the
   // config's channels array.
   private channelBoxes: HTMLInputElement[] = [];
+  private bitrateField!: HTMLElement;
   private bitrateEl!: HTMLSelectElement;
   // bitrateFollows is true while the bitrate is the per-channel default, so a
   // change to the channel count moves it along (128 kbps mono, 256 kbps
   // stereo). Picking another bitrate by hand turns it off.
   private bitrateFollows = false;
   private modeEl!: HTMLSelectElement;
+  // pcmRate and pcmChannels are what a switch from PCM to Opus replaced, for a
+  // switch back: the arrow keys change a closed select at once in many
+  // browsers, so passing Opus must not cost the PCM settings. Null when there is
+  // nothing to put back, or once the operator changed that field in Opus.
+  private pcmRate: string | null = null;
+  private pcmChannels: number[] | null = null;
   private quietAlertEl!: HTMLInputElement;
   private device: DeviceConfig;
   private hardware: DeviceHardware;
@@ -162,6 +169,7 @@ export class DeviceSettingsForm {
     // Validate on a rate change, so picking a non-48 kHz rate in Opus mode shows
     // the "switch to PCM" guidance at once rather than on save.
     this.rateEl.addEventListener("change", () => {
+      this.pcmRate = null;
       this.validate();
       this.onDirty();
     });
@@ -263,13 +271,13 @@ export class DeviceSettingsForm {
     const saved = d.opus?.bitrate || defaultRate;
     this.bitrateFollows = bitrateFollowsDefault(d.opus?.bitrate, d.channels.length);
     this.bitrateEl = this.select(this.bitrateOptions(saved), this.selectedBitrate(saved));
-    const bitrateField = this.labelled(grid, `set-${uid}-bitrate`, DEVICE_FIELD_LABELS.bitrate, this.bitrateEl,
+    this.bitrateField = this.labelled(grid, `set-${uid}-bitrate`, DEVICE_FIELD_LABELS.bitrate, this.bitrateEl,
       "Target bitrate for the Opus encoder. Defaults to 128 kbps per channel (128 kbps mono, 256 kbps stereo).");
     this.bitrateEl.addEventListener("change", () => {
       this.bitrateFollows = false;
       this.onDirty();
     });
-    bitrateField.hidden = modeInitial !== "opus";
+    setHidden(this.bitrateField, modeInitial !== "opus");
 
     // Very-quiet alert opt-out. Defaults on (quietAlert absent means true); turn
     // it off for a device expected to be silent for long stretches (a bat mic by
@@ -300,9 +308,11 @@ export class DeviceSettingsForm {
 
     this.modeEl.addEventListener("change", () => {
       const isOpus = this.modeEl.value === "opus";
-      bitrateField.hidden = !isOpus;
+      setHidden(this.bitrateField, !isOpus);
       this.applyChannelMode(this.modeEl.value as StreamMode);
       if (isOpus) {
+        this.pcmRate = this.rateEl.value;
+        this.pcmChannels = this.selectedChannels();
         this.rateEl.value = "48000";
         // Cap the selection at two channels on entering Opus (Opus takes one or
         // two): keep a valid stereo pair, drop any extra, and fall back to Ch1
@@ -311,6 +321,9 @@ export class DeviceSettingsForm {
         const sel = this.selectedChannels();
         this.setChannelSelection(sel.length ? sel.slice(0, 2) : [1]);
         this.syncDefaultBitrate();
+      } else {
+        if (this.pcmRate !== null) this.rateEl.value = this.pcmRate;
+        if (this.pcmChannels !== null) this.setChannelSelection(this.pcmChannels);
       }
       this.validate();
       this.onDirty();
@@ -651,6 +664,7 @@ export class DeviceSettingsForm {
           box.checked = true;
           return;
         }
+        this.pcmChannels = null;
         this.syncDefaultBitrate();
         this.onDirty();
         this.validate();
@@ -678,8 +692,8 @@ export class DeviceSettingsForm {
   }
 
   // pick returns want if it is one of options, else the first option's value, so
-  // a select whose saved value is no longer offered (an Opus mode or a stereo
-  // count the device cannot do) lands on a valid selection instead of blank.
+  // a select whose saved value is no longer offered (an Opus mode or a rate the
+  // device cannot do) lands on a valid selection instead of blank.
   private pick(options: SelectOption[], want: string): string {
     return options.some((o) => o.val === want) ? want : (options[0]?.val ?? want);
   }

@@ -1154,8 +1154,9 @@ async function checkMovedCardFocus(page: Page, server: MockServer, findings: Fin
 // that a pick in each marks a fresh form dirty (each on another card, so nothing
 // reloads), and, on a card whose bitrate follows the default, an invalid rate,
 // the codec mode's effect on the other fields, and the default bitrate until one
-// is picked by hand.
-async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<void> {
+// is picked by hand. Last, on a PCM device with four channels, that a switch to
+// Opus and back keeps the PCM rate and channels, and what was changed meanwhile.
+async function checkSettingsSelects(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
   const where = "settings selects";
   const fail = (key: string, detail: string): void => {
     findings.push({ kind: "render", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
@@ -1180,9 +1181,12 @@ async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<vo
       const rate = select("rate");
       const bitrate = select("bitrate");
       const badge = document.querySelector<HTMLElement>(`${c} .staged-badge`);
+      const group = document.querySelector(`${c} .channel-select`);
+      const channels = [...group?.querySelectorAll<HTMLInputElement>("input:checked") ?? []].map((b) => b.value).join("+");
       return [
         select("mode")?.value,
         `rate ${rate?.value}${rate?.getAttribute("aria-invalid") === "true" ? " invalid" : ""}`,
+        `channels ${channels}${group?.getAttribute("aria-label")?.includes("Opus") ? " (Opus)" : ""}`,
         bitrate?.checkVisibility() ? `bitrate ${bitrate.value}` : "no bitrate",
         badge?.hidden === false ? "dirty" : "clean",
       ].join(", ");
@@ -1203,18 +1207,18 @@ async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<vo
     const want = "Sample Rate (Hz): rate-err rate-hint; Stream Codec Mode: mode-hint streams-note; Opus Bitrate: bitrate-hint streams-note";
     if (wiring !== want) fail("labels", `the selects are labelled and described as "${wiring}", want "${want}"`);
 
-    await expect("opening", "opus, rate 48000, bitrate 96000, clean");
+    await expect("opening", "opus, rate 48000, channels 1 (Opus), bitrate 96000, clean");
     await pick("bitrate", "64000");
-    await expect("a bitrate pick", "opus, rate 48000, bitrate 64000, dirty");
+    await expect("a bitrate pick", "opus, rate 48000, channels 1 (Opus), bitrate 64000, dirty");
     await open("file:");
-    await expect("opening the file source", "opus, rate 48000, bitrate 128000, clean");
+    await expect("opening the file source", "opus, rate 48000, channels 1 (Opus), bitrate 128000, clean");
     await pick("mode", "pcm");
-    await expect("a mode pick", "pcm, rate 48000, no bitrate, dirty");
+    await expect("a mode pick", "pcm, rate 48000, channels 1, no bitrate, dirty");
     // Hedge: Opus, one of two channels, the default bitrate.
     await open("usb:0c76:161f");
-    await expect("opening Hedge", "opus, rate 48000, bitrate 128000, clean");
+    await expect("opening Hedge", "opus, rate 48000, channels 1 (Opus), bitrate 128000, clean");
     await pick("rate", "88200");
-    await expect("an 88.2 kHz pick in Opus", "opus, rate 88200 invalid, bitrate 128000, dirty");
+    await expect("an 88.2 kHz pick in Opus", "opus, rate 88200 invalid, channels 1 (Opus), bitrate 128000, dirty");
     await page.click(`${card} .settings-actions .btn-primary`);
     const rejected = await page.evaluate((s: { rate: string; name: string }) => {
       const rate = document.querySelector(s.rate);
@@ -1227,17 +1231,38 @@ async function checkSettingsSelects(page: Page, findings: Finding[]): Promise<vo
     if (!rejected.focused) fail("rejected save focus", "Save with an invalid rate did not move focus to the rate select");
     if (!rejected.marked) fail("invalid rate look", "an invalid rate select looks like a valid text field");
     await pick("mode", "pcm");
-    await expect("a switch to PCM", "pcm, rate 88200, no bitrate, dirty");
+    await expect("a switch to PCM", "pcm, rate 88200, channels 1, no bitrate, dirty");
     await pick("mode", "opus");
-    await expect("a switch back to Opus", "opus, rate 48000, bitrate 128000, dirty");
+    await expect("a switch back to Opus", "opus, rate 48000, channels 1 (Opus), bitrate 128000, dirty");
     await page.click(`${card} .channel-checkbox:nth-child(2)`);
-    await expect("adding a channel", "opus, rate 48000, bitrate 256000, dirty");
+    await expect("adding a channel", "opus, rate 48000, channels 1+2 (Opus), bitrate 256000, dirty");
     await pick("bitrate", "192000");
     await page.click(`${card} .channel-checkbox:nth-child(2)`);
-    await expect("picking a bitrate and removing the channel", "opus, rate 48000, bitrate 192000, dirty");
+    await expect("picking a bitrate and removing the channel", "opus, rate 48000, channels 1 (Opus), bitrate 192000, dirty");
+
+    // Feeder: PCM at 96 kHz, given four channels.
+    server.editDevices({ supportedChannels: [1, 2, 3, 4] });
+    await page.reload();
+    await open("hw:5,0");
+    await expect("opening Feeder", "pcm, rate 96000, channels 1, no bitrate, clean");
+    for (const ch of [2, 3, 4]) await page.click(`${card} .channel-checkbox:nth-child(${ch})`);
+    await expect("adding three channels", "pcm, rate 96000, channels 1+2+3+4, no bitrate, dirty");
+    await pick("mode", "opus");
+    await expect("a switch from PCM to Opus", "opus, rate 48000, channels 1+2 (Opus), bitrate 256000, dirty");
+    await pick("mode", "pcm");
+    await expect("a switch back to PCM", "pcm, rate 96000, channels 1+2+3+4, no bitrate, dirty");
+    await pick("mode", "opus");
+    await page.click(`${card} .channel-checkbox:nth-child(1)`);
+    await pick("mode", "pcm");
+    await expect("a channel change in Opus and a switch back", "pcm, rate 96000, channels 2, no bitrate, dirty");
+    await pick("mode", "opus");
+    await pick("rate", "88200");
+    await pick("mode", "pcm");
+    await expect("a rate change in Opus and a switch back", "pcm, rate 88200, channels 2, no bitrate, dirty");
   } catch (err) {
     fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
+    server.editDevices();
     await page.reload();
   }
 }
@@ -1553,7 +1578,7 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
       if (views.includes("dashboard")) {
         await checkAvailablePatch(page, server, findings);
         await checkMovedCardFocus(page, server, findings);
-        await checkSettingsSelects(page, findings);
+        await checkSettingsSelects(page, server, findings);
       }
       if (views.includes("system")) {
         await checkModals(page, server, findings);
