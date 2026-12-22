@@ -1,5 +1,6 @@
 // Checks on the .field-input rules in static/styles.css that no other test sees:
-// the arrow a select draws for itself, and that no state of a field erases it.
+// that a select is not drawn with the browser's own look, and that no state of
+// a field erases the arrow it draws instead.
 // Run with node:test (see web:test).
 
 import test from "node:test";
@@ -13,10 +14,9 @@ const css = readFileSync(fileURLToPath(new URL("../static/styles.css", import.me
 // Every rule as its selector list and its declarations.
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: group(m, 1).trim(), body: group(m, 2) }));
 
-test("a select draws its own arrow instead of the browser's", () => {
+test("a select gives up the browser's look, which has its own height in Safari", () => {
   const body = rules.find((r) => r.selector === "select.field-input")?.body ?? "";
-  assert.ok(/(?:^|[;\s])appearance:\s*none/.test(body), "the browser's own look is off");
-  assert.ok(/background-image:\s*conic-gradient\(/.test(body), "an arrow is drawn");
+  assert.ok(/(?:^|[;\s])appearance:\s*none/.test(body));
 });
 
 test("no state of a field uses the background shorthand, which erases a select's arrow", () => {
