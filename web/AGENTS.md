@@ -191,7 +191,10 @@ progressive enhancement that degrades gracefully without it; no polyfills.
 - Forced colors (Windows High Contrast) replace every background that is not a
   system color and drop shadows and gradients. A state shown by a background
   needs a `@media (forced-colors: active)` rule with system colors
-  (`Highlight` with `HighlightText`, `CanvasText` on the page).
+  (`Highlight` with `HighlightText`, `CanvasText` on the page). A filled
+  control with text also needs `forced-color-adjust: none`, or the browser
+  paints a page-colored box behind the text; everything in it, child text,
+  border and focus ring included, then needs a system color.
 - Honor `prefers-reduced-motion`; every new animation needs a reduced-motion
   fallback in `styles.css`.
 

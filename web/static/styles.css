@@ -2952,8 +2952,9 @@ dialog::backdrop {
   /* A pressed control is also filled with the system selection colours, so its
      state still reads while it is focused, when the focus ring replaces the
      inset outline above and only the 1px border would be left. The fill opts
-     out of forcing so it is not flattened again; every colour inside is a
-     system keyword, so it still follows the user's theme. */
+     out of forcing because the browser would paint a page-coloured box behind
+     the text otherwise; every colour inside is a system keyword, so it still
+     follows the user's theme. */
   .filter-chip.is-on,
   .clip-latch-btn.clipped,
   .stat-tile.is-on,
