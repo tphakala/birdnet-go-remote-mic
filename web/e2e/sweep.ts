@@ -16,8 +16,8 @@
 //     capabilities change between polls, a selection in its id row survives and
 //     the card shows the new text (also once);
 //   - the focus in a device card's settings form while the card moves or is
-//     rebuilt, with Element.moveBefore and, as in Safari, without it (also
-//     once);
+//     rebuilt, with Element.moveBefore and, as in Safari, without it, and that
+//     a rebuild leaves the focused field in the window (also once);
 //   - the settings form's selects: their labels and descriptions, and what a
 //     pick in each does to the other fields (also once);
 //   - the native <dialog> modals: the confirm dialog open (audited like a view,
@@ -1080,9 +1080,11 @@ async function pollNow(page: Page): Promise<void> {
 // checkMovedCardFocus focuses the codec mode select in a device card's settings
 // form and checks that it still has the focus after the card moved (the device
 // order changed) and after it was rebuilt around the form (its device was
-// unplugged), with Element.moveBefore and without it, as in Safari. It uses the
-// last card, because the others move around the first one, and ends by reloading
-// the page, which brings moveBefore back.
+// unplugged, and plugged in again), with Element.moveBefore and without it, as
+// in Safari. After a rebuild the select must also be in the window, from
+// wherever in the window it was. It uses the last card, because the others move
+// around the first one and all change height above it, and ends by reloading the
+// page, which brings moveBefore back.
 async function checkMovedCardFocus(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
   const where = "focus in a moved card";
   const fail = (key: string, detail: string): void => {
@@ -1105,16 +1107,33 @@ async function checkMovedCardFocus(page: Page, server: MockServer, findings: Fin
     await page.click(`${last} .card-settings-toggle`);
     for (const how of ["with moveBefore", "without moveBefore"]) {
       if (how === "without moveBefore") await page.evaluate(() => delete (Element.prototype as Partial<Element>).moveBefore);
-      for (const [what, edit, done] of [
-        ["moved", { reverse: true }, `${first} .device-settings`],
-        ["rebuilt", { reverse: true, unplugged: true }, `${first}:not(:has(${meters})) .device-settings`],
-      ] as const) {
-        await page.focus(mode);
-        await change(edit, done);
-        const kept = await page.evaluate((sel: string) => document.activeElement === document.querySelector(sel), mode);
-        if (!kept) fail(`${what} ${how}`, `the codec mode select lost the focus in a card ${what} ${how}`);
+      for (const at of ["start", "center", "end"] as const) {
+        for (const [what, edit, done] of [
+          ["moved", { reverse: true }, `${first} .device-settings`],
+          ["moved back", undefined, `${last} .device-settings`],
+          ["unplugged", { unplugged: true }, `${last}:not(:has(${meters})) .device-settings`],
+          ["plugged in again", undefined, `${last}:has(${meters}) .device-settings`],
+        ] as const) {
+          await page.evaluate((o: { sel: string; at: ScrollLogicalPosition }) => {
+            const el = document.querySelector<HTMLElement>(o.sel);
+            el?.focus({ preventScroll: true });
+            el?.scrollIntoView({ block: o.at });
+          }, { sel: mode, at });
+          await change(edit, done);
+          const after = await page.evaluate(async (sel: string) => {
+            // Scroll anchoring adjusts the page while it draws the next frame.
+            for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+            const el = document.querySelector(sel);
+            const box = el?.getBoundingClientRect();
+            return { focused: el !== null && el === document.activeElement, top: box?.top ?? NaN, bottom: box?.bottom ?? NaN, height: innerHeight };
+          }, mode);
+          const when = `${what} ${how}, from the ${at} of the window`;
+          if (!after.focused) fail(when, `the codec mode select lost the focus in a card ${when}`);
+          else if (!what.startsWith("moved") && !(after.top >= -1 && after.bottom <= after.height + 1)) {
+            fail(when, `the focused codec mode select is at ${Math.round(after.top)} to ${Math.round(after.bottom)}px of a ${after.height}px window in a card ${when}`);
+          }
+        }
       }
-      await change(undefined, `${last}:has(${meters}) .device-settings`);
     }
   } catch (err) {
     fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);

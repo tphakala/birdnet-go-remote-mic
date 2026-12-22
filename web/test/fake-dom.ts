@@ -17,6 +17,7 @@ export class FakeParent {
   // moves; only withMoveBefore sets it.
   moveBefore?: (node: FakeNode, target: FakeNode | null) => void;
   readonly ownerDocument = fakeDocument;
+  readonly isConnected = true;
 
   get firstElementChild(): FakeNode | null {
     return this.kids[0] ?? null;
@@ -31,7 +32,8 @@ export class FakeParent {
   }
 
   place(node: FakeNode, target: FakeNode | null): void {
-    this.kids = this.kids.filter((k) => k !== node);
+    const from = node.parent ?? this;
+    from.kids = from.kids.filter((k) => k !== node);
     const i = target ? this.kids.indexOf(target) : this.kids.length;
     this.kids.splice(i, 0, node);
     node.parent = this;
@@ -44,20 +46,22 @@ export class FakeNode {
   // The options of every focus() call.
   readonly focusCalls: (FocusOptions | undefined)[] = [];
   private readonly inner: FakeNode | null;
+  private outer: FakeNode | null = null;
 
   // inner is a node inside this one, as a control is inside a card.
   constructor(name: string, inner: FakeNode | null = null) {
     this.name = name;
     this.inner = inner;
+    if (inner) inner.outer = this;
+  }
+
+  // isConnected is true for a node in a parent, which stands for the page.
+  get isConnected(): boolean {
+    return this.parent !== null || this.outer?.isConnected === true;
   }
 
   contains(other: FakeNode | null): boolean {
     return other !== null && (other === this || other === this.inner);
-  }
-
-  // closest finds nothing: no test puts a node in a select.
-  closest(): null {
-    return null;
   }
 
   focus(options?: FocusOptions): void {
@@ -104,12 +108,11 @@ export function parentWith(...nodes: FakeNode[]): FakeParent {
 }
 
 // withMoveBefore gives p a state-preserving moveBefore, as a browser with
-// Element.moveBefore has. It refuses any node that is not a child, which is
-// stricter than the real one (it refuses a node outside the parent's tree) and
-// still makes a new node need insertBefore.
+// Element.moveBefore has. Like the real one it refuses a node outside the page,
+// so a new node needs insertBefore.
 export function withMoveBefore(p: FakeParent): FakeParent {
   p.moveBefore = (node, target) => {
-    if (node.parent !== p) throw new Error("moveBefore of a node that is not a child");
+    if (!node.isConnected) throw new Error("moveBefore of a node outside the page");
     p.place(node, target);
   };
   return p;

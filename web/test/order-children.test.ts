@@ -1,8 +1,7 @@
 // Unit tests for orderChildren (lib/ui.ts): it puts managed nodes in order,
 // moves nothing when they already are, and leaves unmanaged children after
-// them, moves a node already in the parent with moveBefore (which keeps focus
-// inside it) where the browser has it, and elsewhere gives back the focus the
-// move dropped.
+// them, moves a node in the page with moveBefore (which keeps focus inside it)
+// where the browser has it, and elsewhere gives back the focus the move dropped.
 // A minimal stand-in for DOM elements (fake-dom.ts) keeps the test free of a
 // browser. Run with node:test (see web:test).
 
@@ -28,15 +27,14 @@ test("orderChildren puts managed nodes in order, placeholder last", () => {
   assert.deepEqual(names(p), ["a", "b", "c", "placeholder"]);
 });
 
-test("orderChildren moves a node in the parent with moveBefore and inserts a new one with insertBefore", () => {
+test("orderChildren moves a node in the page with moveBefore and inserts a new one with insertBefore", () => {
   const [a, b, c, fresh] = [new FakeNode("a"), new FakeNode("b"), new FakeNode("c"), new FakeNode("fresh")];
   const p = withMoveBefore(parentWith(c, b, a));
   fakeDocument.activeElement = b;
   orderChildren(p as unknown as Element, [a, fresh, b, c] as unknown as Element[]);
   assert.deepEqual(names(p), ["a", "fresh", "b", "c"]);
-  // Only the new node is detached and inserted: moveBefore throws for a node
-  // outside the parent's tree, as a new node is, and a node in the parent must
-  // keep its focus.
+  // Only the new node is inserted: moveBefore throws for a node outside the
+  // page, and a node in the page must keep its focus.
   assert.equal(p.moves, 1);
   assert.deepEqual(b.focusCalls, [], "moveBefore kept the focus, so nothing gives it back");
 });
@@ -56,6 +54,22 @@ test("orderChildren gives back the focus a move without moveBefore drops, withou
     assert.equal(p.moves, 2);
     assert.equal(fakeDocument.activeElement, button, `focus on ${what} is kept`);
     assert.deepEqual(button.focusCalls, [{ preventScroll: true }], `focus on ${what} is given back once`);
+  }
+});
+
+test("orderChildren keeps the focus in a node it takes from another parent", () => {
+  for (const [how, p, calls] of [
+    ["with moveBefore", withMoveBefore(parentWith(new FakeNode("a"))), []],
+    ["without moveBefore", parentWith(new FakeNode("a")), [{ preventScroll: true }]],
+  ] as const) {
+    const button = new FakeNode("button");
+    const card = new FakeNode("card", button);
+    const other = parentWith(card);
+    fakeDocument.activeElement = button;
+    orderChildren(p as unknown as Element, [card, ...p.kids] as unknown as Element[]);
+    assert.deepEqual([names(p), names(other)], [["card", "a"], []], how);
+    assert.equal(fakeDocument.activeElement, button, `focus is kept ${how}`);
+    assert.deepEqual(button.focusCalls, calls, `focus given back ${how}`);
   }
 });
 

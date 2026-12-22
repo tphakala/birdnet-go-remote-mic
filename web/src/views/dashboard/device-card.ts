@@ -8,7 +8,7 @@ import { hideInactiveKey, readBoolPref, writeBoolPref } from "../../lib/prefs.ts
 import { store } from "../../lib/store.ts";
 import { deviceIdTitle } from "../../lib/text.ts";
 import type { Device, DeviceConfig } from "../../lib/types.ts";
-import { announce, clearBusy, deviceStateBadge, focusOnOrDropped, h, holdsFocus, ICON_COPY, iconSpan, modeLabel, moveNode, reportClipboardFailure, setAttr, setBusy, setHidden, setText, showUnconfirmed, svgIcon, switchControl, writeToClipboard } from "../../lib/ui.ts";
+import { announce, clearBusy, deviceStateBadge, focusOnOrDropped, h, holdsFocus, ICON_COPY, iconSpan, keepFocus, modeLabel, moveNode, reportClipboardFailure, setAttr, setBusy, setHidden, setText, showUnconfirmed, svgIcon, switchControl, writeToClipboard } from "../../lib/ui.ts";
 import { apiErrorToast, type ConfigQueue, STALE_BASE_TEXT } from "./config-queue.ts";
 import { MeterConsole } from "./meter-console.ts";
 import { SettingsPanel } from "./settings-panel.ts";
@@ -246,9 +246,13 @@ export class DeviceCard {
   // changed, writes every field, and checks an open settings form against cfg,
   // the device's entry in the current config (undefined before it loads).
   public update(d: Device, cfg: DeviceConfig | undefined): void {
-    if (cardShape(d) !== cardShape(this.dev)) this.mount(d);
+    const rebuild = cardShape(d) !== cardShape(this.dev);
+    if (rebuild) this.mount(d);
     this.sync(d, cfg);
     if (this.panel.expanded) this.panel.sync(cfg);
+    // The article above the form changed height, which can push the field being
+    // edited out of the window. Only now does the new article have its text.
+    if (rebuild && holdsFocus(this.panel.el)) document.activeElement?.scrollIntoView({ block: "nearest" });
   }
 
   // setHideInactive applies a "hide inactive channels" change saved in
@@ -278,12 +282,12 @@ export class DeviceCard {
     this.p = this.build(d);
     // Swap in place if the card was already mounted in the rack; otherwise the
     // view's ordering pass inserts it. The panel moves while both articles are
-    // in the page, so an open form keeps its focus and an open list.
-    if (oldArticle.isConnected) {
-      oldArticle.before(this.p.article);
+    // in the page, where moveNode can use moveBefore.
+    keepFocus(document, () => {
+      if (oldArticle.isConnected) oldArticle.before(this.p.article);
       moveNode(this.p.article, this.panel.el, null);
       oldArticle.remove();
-    } else this.p.article.append(this.panel.el);
+    });
     this.restoreFocus(saved);
   }
 
@@ -554,7 +558,7 @@ export class DeviceCard {
   // the article is rebuilt, so restoreFocus can put it back: its data-focus key
   // (toggle, settings, copy, token, clip-N), which the new article recreates.
   // A control in the settings panel has no key: the panel is moved, not rebuilt,
-  // and moveNode keeps the focus in it.
+  // and keepFocus keeps the focus in it.
   private captureFocus(): string | null {
     const active = document.activeElement;
     return active instanceof HTMLElement && this.p.article.contains(active) ? (active.dataset.focus ?? null) : null;
