@@ -533,7 +533,8 @@ func TestStepZeroFailureFallsBackPerOpen(t *testing.T) {
 // TestCapturePeriodConditionAndLogNameGrantedGeometry pins that the capture log
 // line and the condition report what the driver granted, not what the ladder
 // asked for: at the default step too, with a note when the driver allowed less
-// buffer than asked for, while a source that reports no geometry adds nothing.
+// buffer than asked for and a warning when its period is longer than a level
+// window, while a source that reports no geometry adds nothing.
 func TestCapturePeriodConditionAndLogNameGrantedGeometry(t *testing.T) {
 	defaults := []struct {
 		name    string
@@ -542,6 +543,8 @@ func TestCapturePeriodConditionAndLogNameGrantedGeometry(t *testing.T) {
 	}{
 		{"full grant", audio.Geometry{PeriodFrames: 2880, Periods: 9, BufferFrames: 25920}, "serving /m, period 2880 frames x 9 (60 ms, 540 ms buffer)\n"},
 		{"short grant", audio.Geometry{PeriodFrames: 2880, Periods: 2}, "serving /m, period 2880 frames x 2 (60 ms, 120 ms buffer), less than the 500 ms buffer asked for\n"},
+		{"period that prints as one level window", audio.Geometry{PeriodFrames: 4847, Periods: 5, BufferFrames: 24235}, "serving /m, period 4847 frames x 5 (100 ms, 504 ms buffer)\n"},
+		{"period longer than the level window", audio.Geometry{PeriodFrames: 4848, Periods: 5, BufferFrames: 24240}, "serving /m, period 4848 frames x 5 (101 ms, 505 ms buffer); warning: the period is longer than the 100 ms level window, so some level windows have no new audio\n"},
 	}
 	for _, tc := range defaults {
 		t.Run(tc.name, func(t *testing.T) {

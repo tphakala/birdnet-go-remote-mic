@@ -39,8 +39,8 @@ type Source interface {
 // The Handler subscribes to such a source only when the request's ?events=
 // filter allows at least one of them, so a producer that works only while it
 // has a subscriber (the levels hub marshals and broadcasts only then, see
-// Hub.Run at internal/levels/levels.go:313 and :333) stays idle for a client that did
-// not ask for its events. A Source that is not Named is always subscribed.
+// levels.Hub.Run) stays idle for a client that did not ask for its events. A
+// Source that is not Named is always subscribed.
 type Named interface {
 	EventNames() []string
 }

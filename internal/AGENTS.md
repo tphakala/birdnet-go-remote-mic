@@ -77,7 +77,10 @@ not break.
   import `sse`, never the reverse. A producer that works only while it has
   a subscriber also implements `Named`, so a request whose `?events=`
   filter excludes its events never subscribes it (the levels hub does).
-- `levels`: per-device peak/RMS metering, central sampler, fan-out. A
+- `levels`: per-device peak/RMS metering, central sampler, fan-out.
+  `Meter.Observe` merges a whole capture period into the window under the
+  meter's mutex, so no window holds part of one; the sampler holds that mutex
+  only to copy and clear, never for math, allocation or logging. A
   window no capture period reached repeats the last measured levels for up
   to `emptyGrace` (1 s), marked `Empty` (`json:"-"`, never on the wire);
   after that it reads as the floor, so a stopped capture still raises "No
