@@ -284,6 +284,44 @@ func TestInstalledSpec(t *testing.T) {
 	}
 }
 
+func TestOutdatedUnitSettings(t *testing.T) {
+	const (
+		cgroup = "/proc/self/cgroup"
+		inUnit = "0::/system.slice/remote-mic.service\n"
+		dropIn = "/etc/systemd/system/remote-mic.service.d/x.conf"
+	)
+	unit := applianceUnitPath()
+	v030 := mustRender(t, unitTemplateV030, ServiceSpec{})
+	weight := []string{"CPUWeight=1000"}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"v0.3.0 unit", map[string]string{cgroup: inUnit, unit: v030}, weight},
+		{"v0.1.0 unit, cgroup v1", map[string]string{
+			cgroup: "4:cpu,cpuacct:/system.slice/remote-mic.service\n1:name=systemd:/system.slice/remote-mic.service\n",
+			unit:   mustRender(t, unitTemplateV010, ServiceSpec{}),
+		}, weight},
+		{"current unit", map[string]string{cgroup: inUnit, unit: mustRender(t, unitTemplate, ServiceSpec{})}, nil},
+		{"drop-in with another weight", map[string]string{cgroup: inUnit, unit: v030, dropIn: "[Service]\nCPUWeight=500\n"}, nil},
+		{"drop-in with another ExecStart", map[string]string{cgroup: inUnit, unit: v030, dropIn: "[Service]\nExecStart=\nExecStart=/opt/rm serve\n"}, nil},
+		{"unit edited by hand", map[string]string{cgroup: inUnit, unit: v030 + "Nice=5\n"}, nil},
+		{"masked unit", map[string]string{cgroup: inUnit, unit: devNullLink}, nil},
+		{"no unit file", map[string]string{cgroup: inUnit}, nil},
+		{"another unit's process", map[string]string{cgroup: "0::/system.slice/my-mic.service\n", unit: v030}, nil},
+		{"a user unit of the same name", map[string]string{cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/remote-mic.service\n", unit: v030}, nil},
+		{"no cgroup file", map[string]string{unit: v030}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unitTree(t, tc.files)
+			if got := OutdatedUnitSettings(); !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestInstalledConfig(t *testing.T) {
 	const (
 		userMic = "mic"

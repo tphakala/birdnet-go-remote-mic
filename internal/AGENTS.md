@@ -124,7 +124,11 @@ not break.
   that sets `ExecStart=` is refused); purge leaves a package-owned binary to
   dpkg. `packaging/deb/{postinst,prerm}` read the effective `ExecStart` from
   `systemctl show` (drop-ins included) and only try-restart such a unit after
-  an upgrade and stop it on removal.
+  an upgrade and stop it on removal. `OutdatedUnitSettings` names the
+  settings the unit this process runs from lacks, for the startup notice that
+  says how to rewrite it; a key new to `unitTemplate` is reported to existing
+  installs without further code, a changed value or another line of a key they
+  have is not.
 - `runlock`: advisory lock at `<config path>.lock` marking a live appliance,
   so token commands use its API instead of editing its config.
 - `atomicfile`: atomic durable file replace (config, certs).

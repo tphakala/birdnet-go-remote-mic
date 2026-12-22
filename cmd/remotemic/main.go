@@ -600,7 +600,7 @@ func (p *runLockPublisher) flush() {
 				Severity: notify.SeverityWarning,
 				Category: notify.CategorySystem,
 				Key:      runLockKey,
-				Source:   "appliance",
+				Source:   applianceSource,
 				Title:    "Token commands may misread this appliance",
 				Message:  fmt.Sprintf("The run lock the token commands read cannot be written (%v); retrying every %s.", err, delay),
 			})
@@ -724,7 +724,7 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 			Severity: notify.SeverityWarning,
 			Category: notify.CategorySystem,
 			Key:      runLockKey,
-			Source:   "appliance",
+			Source:   applianceSource,
 			Title:    "Token commands cannot see this appliance",
 			Message:  fmt.Sprintf("The run lock %s could not be created, so remote-mic token commands edit the config file directly; restart the appliance once the directory is writable.", runlock.PathFor(cfgPath)),
 		})
@@ -914,6 +914,7 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 	// The appliance is up: report the outcome of an update that restarted it
 	// and tell a waiting root updater this version is healthy.
 	update.Boot(ctx, updateDir, version, center, log.Printf)
+	noteOutdatedUnit(center, updateDir)
 
 	srvErr := make(chan error, 1)
 	go func() { srvErr <- app.srv.ListenAndServe(ctx) }()

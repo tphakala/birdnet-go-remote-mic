@@ -11,7 +11,11 @@ func TestDetectInstall(t *testing.T) {
 	t.Parallel()
 	dpkg := func(p string) bool { return p == debBin }
 	trusted := func(string) error { return nil }
-	loose := func(string) error { return errors.New("/usr/local/bin is writable by its group") }
+	const (
+		looseErr = "/usr/local/bin is writable by its group"
+		aptHint  = "apt install"
+	)
+	loose := func(string) error { return errors.New(looseErr) }
 	tests := []struct {
 		name       string
 		env        InstallEnv
@@ -20,6 +24,7 @@ func TestDetectInstall(t *testing.T) {
 		hint       string
 		noHint     string // must not appear in the hint
 		serviceBin string
+		unsafe     string // ServiceBinUnsafe
 	}{
 		{
 			name:       "service with updater",
@@ -32,9 +37,10 @@ func TestDetectInstall(t *testing.T) {
 			name:       "service with updater, binary others can change",
 			env:        InstallEnv{Exe: serviceBin, ServiceBinPath: serviceBin, UpdaterBinPath: serviceBin, RootOnly: loose},
 			method:     MethodService,
-			hint:       "writable only by root (/usr/local/bin is writable by its group)",
+			hint:       "writable only by root (" + looseErr + ")",
 			noHint:     "sudo " + serviceBin,
 			serviceBin: serviceBin,
+			unsafe:     looseErr,
 		},
 		{
 			name:       "service with updater, permissions not checked",
@@ -43,6 +49,7 @@ func TestDetectInstall(t *testing.T) {
 			hint:       "writable only by root",
 			noHint:     "sudo " + serviceBin,
 			serviceBin: serviceBin,
+			unsafe:     "its permissions were not checked",
 		},
 		{
 			name:       "service without updater",
@@ -58,6 +65,7 @@ func TestDetectInstall(t *testing.T) {
 			hint:       "from the release binary you installed from, by its full path",
 			noHint:     "sudo " + serviceBin,
 			serviceBin: serviceBin,
+			unsafe:     looseErr,
 		},
 		{
 			name:       "service without updater, path with a space",
@@ -74,10 +82,25 @@ func TestDetectInstall(t *testing.T) {
 			serviceBin: serviceBin,
 		},
 		{
-			name:   "deb, even when a unit runs it",
-			env:    InstallEnv{Exe: debBin, ServiceBinPath: debBin, UpdaterBinPath: debBin, DpkgOwns: dpkg, RootOnly: trusted},
+			name:       "deb, even when a unit runs it",
+			env:        InstallEnv{Exe: debBin, ServiceBinPath: debBin, UpdaterBinPath: debBin, DpkgOwns: dpkg, RootOnly: trusted},
+			method:     MethodDeb,
+			hint:       aptHint,
+			serviceBin: debBin,
+		},
+		{
+			name:       "deb, binary others can change",
+			env:        InstallEnv{Exe: debBin, ServiceBinPath: debBin, DpkgOwns: dpkg, RootOnly: loose},
+			method:     MethodDeb,
+			hint:       aptHint,
+			serviceBin: debBin,
+			unsafe:     looseErr,
+		},
+		{
+			name:   "deb with no unit",
+			env:    InstallEnv{Exe: debBin, DpkgOwns: dpkg, RootOnly: trusted},
 			method: MethodDeb,
-			hint:   "apt install",
+			hint:   aptHint,
 		},
 		{
 			name:   "homebrew keg",
@@ -108,6 +131,9 @@ func TestDetectInstall(t *testing.T) {
 		}
 		if got.ServiceBin != tt.serviceBin {
 			t.Errorf("%s: ServiceBin = %q, want %q", tt.name, got.ServiceBin, tt.serviceBin)
+		}
+		if got.ServiceBinUnsafe != tt.unsafe {
+			t.Errorf("%s: ServiceBinUnsafe = %q, want %q", tt.name, got.ServiceBinUnsafe, tt.unsafe)
 		}
 		if got.CanApply && got.Hint != "" {
 			t.Errorf("%s: hint %q on an installation that can update itself", tt.name, got.Hint)
