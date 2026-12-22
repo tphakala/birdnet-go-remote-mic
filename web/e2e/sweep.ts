@@ -265,6 +265,7 @@ function auditContrast(opts: { scope: string | null; smallTokens: string[]; aa: 
     const out: RGBA[][] = [];
     const bg = parse(cs.backgroundColor);
     if (bg && bg.a > 0) out.push([bg]);
+    if (cs.backgroundImage === "none") return out;
     const sizes = layers(cs.backgroundSize);
     const repeats = layers(cs.backgroundRepeat);
     for (const [i, layer] of [...layers(cs.backgroundImage).entries()].reverse()) {
@@ -1086,6 +1087,18 @@ async function pollNow(page: Page): Promise<void> {
   });
 }
 
+// deviceCard, settingsField and openSettings reach the Dashboard card of the
+// device whose id starts with device, a field of its settings form by the end of
+// its id, and the form itself.
+const deviceCard = (device: string): string => `#channel-rack .rack-card:has([title*="${device}"])`;
+const settingsField = (device: string, name: string): string => `${deviceCard(device)} [id$="-${name}"]`;
+async function openSettings(page: Page, device: string): Promise<void> {
+  const toggle = `${deviceCard(device)} .card-settings-toggle`;
+  await page.waitForSelector(toggle, { state: "visible", timeout: RECOVERY_MS });
+  await page.click(toggle);
+  await page.waitForSelector(settingsField(device, "rate"), { state: "visible", timeout: RECOVERY_MS });
+}
+
 // checkMovedCardFocus focuses the codec mode select in a device card's settings
 // form and checks that it still has the focus after the card moved (the device
 // order changed) and after it was rebuilt around the form (its device was
@@ -1186,11 +1199,8 @@ async function checkSettingsSelects(page: Page, server: MockServer, findings: Fi
   let card = "";
   const id = (name: string): string => `${card} [id$="-${name}"]`;
   const open = async (device: string): Promise<void> => {
-    card = `#channel-rack .rack-card:has([title*="${device}"])`;
-    const toggle = `${card} .card-settings-toggle`;
-    await page.waitForSelector(toggle, { state: "visible", timeout: RECOVERY_MS });
-    await page.click(toggle);
-    await page.waitForSelector(id("rate"), { state: "visible", timeout: RECOVERY_MS });
+    card = deviceCard(device);
+    await openSettings(page, device);
   };
   const pick = async (name: string, value: string): Promise<void> => {
     await page.selectOption(id(name), value);
@@ -1296,18 +1306,11 @@ async function checkSettingsSave(page: Page, server: MockServer, findings: Findi
   const fail = (key: string, detail: string): void => {
     findings.push({ kind: "render", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
   };
-  const card = (device: string): string => `#channel-rack .rack-card:has([title*="${device}"])`;
-  const field = (device: string, name: string): string => `${card(device)} [id$="-${name}"]`;
-  const open = async (device: string): Promise<void> => {
-    await page.waitForSelector(`${card(device)} .card-settings-toggle`, { state: "visible", timeout: RECOVERY_MS });
-    await page.click(`${card(device)} .card-settings-toggle`);
-    await page.waitForSelector(field(device, "rate"), { state: "visible", timeout: RECOVERY_MS });
-  };
-  const save = (device: string): Promise<void> => page.click(`${card(device)} .settings-actions .btn-primary`);
+  const save = (device: string): Promise<void> => page.click(`${deviceCard(device)} .settings-actions .btn-primary`);
   // saved saves the form, waits until it closed, and returns what was sent.
   const saved = async (device: string): Promise<string> => {
     await save(device);
-    await page.waitForFunction((sel: string) => document.querySelector(sel) === null, `${card(device)} .device-settings`, { timeout: RECOVERY_MS });
+    await page.waitForFunction((sel: string) => document.querySelector(sel) === null, `${deviceCard(device)} .device-settings`, { timeout: RECOVERY_MS });
     const d = server.patchedDevices().find((x) => x.device.startsWith(device));
     return d ? `${d.name} ${d.path} ${d.mode} ${d.rate} ${d.channels.join("+")} bitrate ${d.opus?.bitrate ?? "none"} quiet ${d.quietAlert}` : "nothing";
   };
@@ -1320,44 +1323,44 @@ async function checkSettingsSave(page: Page, server: MockServer, findings: Findi
     await page.evaluate(() => {
       location.hash = "#/dashboard";
     });
-    await open(HEDGE);
-    await page.focus(field(HEDGE, "name"));
+    await openSettings(page, HEDGE);
+    await page.focus(settingsField(HEDGE, "name"));
     await page.keyboard.type("2");
-    const dirty = await page.evaluate((sel: string) => document.querySelector<HTMLElement>(sel)?.hidden === false, `${card(HEDGE)} .staged-badge`);
+    const dirty = await page.evaluate((sel: string) => document.querySelector<HTMLElement>(sel)?.hidden === false, `${deviceCard(HEDGE)} .staged-badge`);
     if (!dirty) fail("typing", "typing in Device Name did not mark the form unsaved");
-    await page.focus(field(HEDGE, "path"));
+    await page.focus(settingsField(HEDGE, "path"));
     await page.keyboard.type("2");
-    await page.click(`${card(HEDGE)} .channel-checkbox:nth-child(2)`);
+    await page.click(`${deviceCard(HEDGE)} .channel-checkbox:nth-child(2)`);
     expect("a save on the default bitrate", await saved(HEDGE), "Hedge2 /hedge2 opus 48000 1+2 bitrate 0 quiet true");
-    await open(HEDGE);
-    await page.selectOption(field(HEDGE, "bitrate"), "192000");
+    await openSettings(page, HEDGE);
+    await page.selectOption(settingsField(HEDGE, "bitrate"), "192000");
     expect("a save of a picked bitrate", await saved(HEDGE), "Hedge /hedge opus 48000 1 bitrate 192000 quiet true");
-    await open(HEDGE);
-    await page.selectOption(field(HEDGE, "mode"), "pcm");
-    await page.selectOption(field(HEDGE, "rate"), "96000");
+    await openSettings(page, HEDGE);
+    await page.selectOption(settingsField(HEDGE, "mode"), "pcm");
+    await page.selectOption(settingsField(HEDGE, "rate"), "96000");
     expect("a save as PCM", await saved(HEDGE), "Hedge /hedge pcm 96000 1 bitrate 128000 quiet true");
 
     // Feeder is the fifth device of the config.
     server.refuseConfig({ field: "devices[4].rate", reason: "not supported by the device" });
-    await open(FEEDER);
-    await page.selectOption(field(FEEDER, "rate"), "192000");
+    await openSettings(page, FEEDER);
+    await page.selectOption(settingsField(FEEDER, "rate"), "192000");
     await save(FEEDER);
-    await page.waitForSelector(`${card(FEEDER)} .form-field.invalid`, { state: "visible", timeout: RECOVERY_MS });
+    await page.waitForSelector(`${deviceCard(FEEDER)} .form-field.invalid`, { state: "visible", timeout: RECOVERY_MS });
     const refused = await page.evaluate((sel: string) => {
       const el = document.querySelector(sel);
       return `${el?.getAttribute("aria-invalid")}, ${el === document.activeElement ? "focused" : "not focused"}, ${el?.closest(".form-field")?.querySelector(".field-error")?.textContent}`;
-    }, field(FEEDER, "rate"));
+    }, settingsField(FEEDER, "rate"));
     expect("a refused rate", refused, "true, focused, Not supported by the device.");
     server.refuseConfig();
 
     server.editDevices({ supportedRates: [32000, 96000] });
     await page.reload();
-    await open(HEDGE);
+    await openSettings(page, HEDGE);
     const coerced = await page.evaluate((c: string) => {
       const select = (name: string): HTMLSelectElement | null => document.querySelector(`${c} [id$="-${name}"]`);
       const unsaved = document.querySelector<HTMLElement>(`${c} .staged-badge`)?.hidden === false;
       return `${select("mode")?.value} of ${select("mode")?.options.length}, rate ${select("rate")?.value}, ${unsaved ? "unsaved" : "clean"}`;
-    }, card(HEDGE));
+    }, deviceCard(HEDGE));
     expect("Opus without 48 kHz", coerced, "pcm of 1, rate 32000, unsaved");
     const told = await page.evaluate(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("Hedge does not support Opus") === true));
     if (!told) fail("downgrade notice", "no toast said that Hedge does not support Opus");

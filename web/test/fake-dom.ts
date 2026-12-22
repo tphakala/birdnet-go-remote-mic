@@ -69,10 +69,6 @@ export class FakeNode {
     fakeDocument.activeElement = this;
   }
 
-  get parentNode(): FakeParent | null {
-    return this.parent;
-  }
-
   get nextElementSibling(): FakeNode | null {
     const kids = this.parent?.kids ?? [];
     return kids[kids.indexOf(this) + 1] ?? null;

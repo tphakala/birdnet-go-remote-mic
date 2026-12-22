@@ -1174,7 +1174,7 @@ textarea {
 }
 
 .field-input {
-  background: var(--bg-page);
+  background-color: var(--bg-page);
   border: 1px solid var(--border-base);
   border-radius: var(--radius-sm);
   min-height: var(--control-h-md);
@@ -1194,9 +1194,9 @@ textarea.field-input {
 }
 
 /* A select draws its own arrow, a triangle in the text color: with the
-   browser's arrow, Safari before 27 also keeps its own height and padding. The
-   states of a .field-input set only background-color, since the background
-   shorthand would erase the arrow. */
+   browser's arrow, Safari before 27 also keeps its own height and padding. Every
+   .field-input rule sets only background-color, since the background shorthand
+   would erase the arrow. */
 select.field-input {
   appearance: none;
   padding-inline-end: 32px;

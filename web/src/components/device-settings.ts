@@ -311,14 +311,14 @@ export class DeviceSettingsForm {
       setHidden(this.bitrateField, !isOpus);
       this.applyChannelMode(this.modeEl.value as StreamMode);
       if (isOpus) {
+        const sel = this.selectedChannels();
         this.pcmRate = this.rateEl.value;
-        this.pcmChannels = this.selectedChannels();
+        this.pcmChannels = sel;
         this.rateEl.value = "48000";
         // Cap the selection at two channels on entering Opus (Opus takes one or
         // two): keep a valid stereo pair, drop any extra, and fall back to Ch1
         // when nothing is selected so the form is never left in an unsaveable
         // (zero-channel) state.
-        const sel = this.selectedChannels();
         this.setChannelSelection(sel.length ? sel.slice(0, 2) : [1]);
         this.syncDefaultBitrate();
       } else {

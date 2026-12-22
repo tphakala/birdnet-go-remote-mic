@@ -1,6 +1,6 @@
 // Checks on the .field-input rules in static/styles.css that no other test sees:
-// that a select is not drawn with the browser's own look, and that no state of
-// a field erases the arrow it draws instead.
+// that a select is not drawn with the browser's own look, and that no rule
+// erases the arrow it draws instead.
 // Run with node:test (see web:test).
 
 import test from "node:test";
@@ -19,9 +19,8 @@ test("a select gives up the browser's look, which has its own height in Safari",
   assert.ok(/(?:^|[;\s])appearance:\s*none/.test(body));
 });
 
-test("no state of a field uses the background shorthand, which erases a select's arrow", () => {
-  // The base rule is left out: select.field-input, after it, sets the arrow.
-  const states = rules.filter((r) => /\.field-input(?![\w-]| option)/.test(r.selector) && r.selector !== ".field-input");
-  assert.ok(states.some((r) => r.selector === ".form-field.invalid .field-input"), "the invalid state is found");
-  assert.deepEqual(states.filter((r) => /(?:^|[;\s])background\s*:/.test(r.body)).map((r) => r.selector), []);
+test("no field rule uses the background shorthand, which erases a select's arrow", () => {
+  const fields = rules.filter((r) => /\.field-input(?![\w-]| option)/.test(r.selector));
+  assert.ok(fields.some((r) => r.selector === ".form-field.invalid .field-input"), "the invalid state is found");
+  assert.deepEqual(fields.filter((r) => /(?:^|[;\s])background\s*:/.test(r.body)).map((r) => r.selector), []);
 });
