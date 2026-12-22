@@ -17,6 +17,7 @@ test("orderChildren leaves an ordered parent alone", () => {
   fakeDocument.activeElement = b;
   orderChildren(p as unknown as Element, [a, b, c] as unknown as Element[]);
   assert.equal(p.moves, 0, "steady state must move no node");
+  assert.equal(fakeDocument.activeElement, b);
   assert.deepEqual(b.focusCalls, [], "steady state must not refocus");
 });
 
@@ -36,16 +37,14 @@ test("orderChildren moves a node in the page with moveBefore and inserts a new o
   // Only the new node is inserted: moveBefore throws for a node outside the
   // page, and a node in the page must keep its focus.
   assert.equal(p.moves, 1);
+  assert.equal(fakeDocument.activeElement, b);
   assert.deepEqual(b.focusCalls, [], "moveBefore kept the focus, so nothing gives it back");
 });
 
 test("orderChildren gives back the focus a move without moveBefore drops, without scrolling", () => {
-  const button = new FakeNode("button");
-  for (const [what, moved] of [
-    ["the moved node", button],
-    ["a control inside it", new FakeNode("card", button)],
-  ] as const) {
-    button.focusCalls.length = 0;
+  for (const [what, inCard] of [["the moved node", false], ["a control inside it", true]] as const) {
+    const button = new FakeNode("button");
+    const moved = inCard ? new FakeNode("card", button) : button;
     const [a, b] = [new FakeNode("a"), new FakeNode("b")];
     const p = parentWith(a, b, moved);
     fakeDocument.activeElement = button;
@@ -102,5 +101,6 @@ test("orderChildren leaves focus alone when no node it moves or inserts holds it
   fakeDocument.activeElement = a;
   orderChildren(p as unknown as Element, [c, fresh, a, b] as unknown as Element[]);
   assert.deepEqual(names(p), ["c", "fresh", "a", "b"]);
+  assert.equal(fakeDocument.activeElement, a);
   assert.deepEqual([a, b, c, fresh].flatMap((n) => n.focusCalls), []);
 });
