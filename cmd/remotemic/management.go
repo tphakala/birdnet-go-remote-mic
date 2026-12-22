@@ -1081,8 +1081,11 @@ func serveManagement(ctx context.Context, p *mgmtParams) (*mgmtServer, error) {
 		// closes the listener when it returns, so a restart can bind the port.
 		// Plain HTTP on this port is redirected to https (see
 		// mgmtserver.RedirectPlainHTTP); TLS bytes pass through untouched.
+		// NewTLSListener keeps a burst of connections from starving the capture;
+		// ReadHeaderTimeout is the smallest of the timeouts net/http takes its
+		// handshake deadline from.
 		redirecting := mgmtserver.RedirectPlainHTTP(ln, func() (*tls.Certificate, error) { return p.prov.tlsCertificate(nil) })
-		if serr := srv.Serve(tls.NewListener(redirecting, srv.TLSConfig)); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
+		if serr := srv.Serve(mgmtserver.NewTLSListener(redirecting, srv.TLSConfig, srv.ReadHeaderTimeout)); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
 			died <- serr
 		}
 	}()

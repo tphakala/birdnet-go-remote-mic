@@ -30,7 +30,7 @@ const (
 	maxPlainDrainBytes = 256 << 10
 )
 
-// RedirectPlainHTTP wraps ln, the raw listener under tls.NewListener, so that a
+// RedirectPlainHTTP wraps ln, the raw listener under NewTLSListener, so that a
 // client that speaks plain HTTP to the TLS port gets a redirect to https on the
 // same port instead of a handshake error. certificate supplies the current
 // certificate; its leaf decides which Host header may be echoed back.
