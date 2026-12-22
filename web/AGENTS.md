@@ -90,7 +90,7 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   `api-schema.gen.ts` (the wire types, generated from the spec; never edit)
   and `types.ts` (names them for the UI, plus the UI-only types and overrides).
 - `src/components/`: reusable widgets (`StatTile`, `FilterChips`,
-  `CustomDropdown`, `MenuButton`, `VUMeter`, `DeviceSettingsForm`,
+  `MenuButton`, `VUMeter`, `DeviceSettingsForm`,
   `NotificationCenter`, toast, modals).
 - `src/views/`: one class per route (`DashboardView`, `EventsView`,
   `SystemView`, `AboutView`) bound to an existing `.view-container`.
@@ -127,8 +127,13 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   (`MockServer.setUpdatePhase`, or `POST /__mock/update?phase=installing` on a
   running mock while the Update confirm is open). It also
   opens a device settings panel in every combination (audited, plus a check
-  that it stays inside its card) and checks once, at 768 px, that the Stream
-  Status table fits its scroll box. Run it after layout, colour, type or focus changes; keep the fixtures
+  that it stays inside its card), and checks once
+  that the Stream Status table fits its scroll box at 768 px, that the settings
+  form's selects are labelled and drive the other fields, what a save sends
+  (`MockServer.patchedDevices`, `refuseConfig`), and that a form keeps its focus
+  when its card moves or is rebuilt, with and without `moveBefore`, and is still
+  in the window after a rebuild
+  (`MockServer.editDevices`, or `POST /__mock/edit-devices?reverse=1`). Run it after layout, colour, type or focus changes; keep the fixtures
   in step with `types.ts`.
 
 ## Accessibility (a CI gate, not a nicety)
@@ -160,6 +165,16 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   handler. A toast raised while a modal is open is inert and painted under it
   (the notification stays in the bell and the Events log). Updates must not
   steal or drop focus.
+- A choice from a list is a native `<select class="field-input">` with plain
+  text options and a `<label for>`. The browser draws the open list. Do not
+  style it with `appearance: base-select`: no method closes such a list, so it
+  outlives a view change, and in WebKit a click from it into a text field puts
+  the focus back on the select.
+- The header popups (theme menu, notification panel) stay on `MenuController`
+  and `PopoverController`, not the Popover API (#157): a native popover stays
+  open when focus Tabs out or the route changes, does not return focus in
+  Safari after a click, and loses its anchor to the button without CSS anchor
+  positioning, which is not widely available before mid 2028.
 - Native elements and correct ARIA: toggles use `aria-pressed`, groups are
   labeled, decorative icons are `aria-hidden` (`iconSpan`). Announce state
   through the existing live regions: polite `toast-root` and `role=status`

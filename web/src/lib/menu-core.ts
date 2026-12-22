@@ -1,8 +1,8 @@
 // Pure decisions for the header menus and popovers: where a key moves focus
 // in an open MenuButton menu (components/menu-button.ts), which item opening
-// starts on, and when focus leaving closes a popup (closesOnFocusOut, shared
-// with components/custom-dropdown.ts). MenuController sequences a menu and
-// PopoverController the notification panel (components/notification-center.ts).
+// starts on, and when focus leaving closes a popup (closesOnFocusOut).
+// MenuController sequences a menu and PopoverController the notification panel
+// (components/notification-center.ts).
 // No DOM here: each component hands its controller a small set of ports, so
 // node:test covers the wiring (what opens and closes, and where focus goes) as
 // well as the rules.

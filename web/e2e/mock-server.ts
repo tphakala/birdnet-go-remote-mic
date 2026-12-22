@@ -464,6 +464,13 @@ export interface AvailableEdit {
   maxRate?: number;
 }
 
+export interface DevicesEdit {
+  reverse?: boolean;
+  unplugged?: boolean;
+  supportedRates?: number[];
+  supportedChannels?: number[];
+}
+
 export interface MockServer {
   url: string;
   // pushNotification sends the live error notification to every open event
@@ -477,6 +484,16 @@ export interface MockServer {
   // it changed (a new friendly name, a lower top probed rate), until it is
   // called again; no argument puts the fixture back.
   editAvailable(edit?: AvailableEdit): void;
+  // editDevices changes the devices the way a poll would find them changed
+  // (listed in reverse order, as after a config change; every one unplugged, or
+  // on hardware with other rates or channels), until it is called again; no argument puts
+  // the fixture back.
+  editDevices(edit?: DevicesEdit): void;
+  // patchedDevices returns the devices the last PATCH /config sent.
+  patchedDevices(): DeviceConfig[];
+  // refuseConfig makes PATCH /config answer 422 with problem, until it is called
+  // again without one.
+  refuseConfig(problem?: { field: string; reason: string }): void;
   // requireAuth makes every API request except /api/v1/healthz answer 401, as
   // an appliance with an access token does for a client without it, until it is
   // called with false.
@@ -497,10 +514,11 @@ function eventFilter(req: IncomingMessage): Set<string> | null {
 }
 
 // startMockServer serves distDir and the mock API on 127.0.0.1:port (0 picks a
-// free port). Five test hooks sit beside the API: POST /__mock/notify pushes
+// free port). Six test hooks sit beside the API: POST /__mock/notify pushes
 // the live error notification; POST /__mock/fail (or the returned failPaths)
 // makes chosen GET paths answer 503; POST /__mock/edit-available (or
 // editAvailable) changes the available device between polls; POST
+// /__mock/edit-devices (or editDevices) reorders or unplugs the devices; POST
 // /__mock/auth (or requireAuth) turns the 401 on and off; and POST
 // /__mock/update (or setUpdatePhase) moves an update through its phases.
 export async function startMockServer(distDir: string, port: number = DEFAULT_PORT): Promise<MockServer> {
@@ -527,6 +545,11 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
   let failing = new Set<string>();
   // What GET /devices/available answers: the fixture, or an edited copy.
   let available: AvailableDevice[] = AVAILABLE;
+  // What GET /devices answers: the fixture, or an edited copy.
+  let devices: Device[] = DEVICES;
+  // The devices of the last PATCH /config, and the problem to refuse one with.
+  let patched: DeviceConfig[] = [];
+  let refusal: { field: string; reason: string } | undefined;
   // Whether the API answers 401, as it does without a valid access token.
   let authRequired = false;
   // The update phase GET /system reports.
@@ -556,7 +579,7 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
       case "GET /status":
         return sendJSON(res, 200, status());
       case "GET /devices":
-        return sendJSON(res, 200, DEVICES);
+        return sendJSON(res, 200, devices);
       case "GET /devices/available":
         return sendJSON(res, 200, available);
       case "GET /config":
@@ -586,7 +609,12 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
       // Mutations answer with a plausible success and change nothing, so every
       // page of the sweep starts from the same state.
       case "PATCH /config": {
-        await readBody(req);
+        const sent = JSON.parse(await readBody(req)) as Partial<Config>;
+        patched = sent.devices ?? [];
+        if (refusal) {
+          res.writeHead(422, { "Content-Type": "application/problem+json" });
+          return void res.end(JSON.stringify({ title: "Unprocessable Entity", status: 422, errors: [refusal] }));
+        }
         const result: ConfigUpdateResult = { config: CONFIG, restartRequired: false };
         return sendJSON(res, 200, result);
       }
@@ -653,6 +681,13 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
       res.writeHead(204);
       res.end();
       return;
+    } else if (url.pathname === "/__mock/edit-devices" && method === "POST") {
+      // Test hook for manual runs: ?reverse=1 reverses the device order,
+      // ?unplugged=1 unplugs every device, and no parameters put them back.
+      editDevices({ reverse: url.searchParams.get("reverse") === "1", unplugged: url.searchParams.get("unplugged") === "1" });
+      res.writeHead(204);
+      res.end();
+      return;
     } else if (url.pathname === "/__mock/edit-available" && method === "POST") {
       // Test hook for manual runs: ?name=&maxRate= edits the available device,
       // and no parameters put it back.
@@ -693,6 +728,12 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
     }));
   }
 
+  function editDevices(edit?: DevicesEdit): void {
+    const { reverse, unplugged, ...hardware } = edit ?? {};
+    const down: Partial<Device> = unplugged ? { state: "failed", downCause: "disconnected" } : {};
+    devices = (reverse ? DEVICES.toReversed() : DEVICES).map((d) => ({ ...d, ...hardware, ...down }));
+  }
+
   function pushNotification(): void {
     send(NOTIFICATION_EVENT, `event: ${NOTIFICATION_EVENT}\ndata: ${JSON.stringify(liveNotification())}\n\n`);
   }
@@ -709,6 +750,11 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
     pushNotification,
     failPaths,
     editAvailable,
+    editDevices,
+    patchedDevices: () => patched,
+    refuseConfig: (problem) => {
+      refusal = problem;
+    },
     requireAuth,
     setUpdatePhase,
     close(): Promise<void> {

@@ -382,23 +382,44 @@ export function scrollBehavior(): ScrollBehavior {
 // preference, shared by the scripts that follow it.
 export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
+// moveNode puts node before target in parent (last when null). Between two
+// places in the page that is Element.moveBefore, which keeps a focus inside
+// node; it throws for a node or a parent outside the page, and Safari does not
+// have it, so there insertBefore moves the node, which drops the focus: see
+// keepFocus.
+export function moveNode(parent: Element, node: Element, target: Element | null): void {
+  if (typeof parent.moveBefore === "function" && parent.isConnected && node.isConnected) parent.moveBefore(node, target);
+  else parent.insertBefore(node, target);
+}
+
+// keepFocus runs change, which moves nodes about the page, and gives a focus
+// that it dropped back to the element that held it, if that is still in the
+// page. It does so once, after the whole change or when it throws, and without
+// scrolling: the caller decides whether the page should follow the focus.
+export function keepFocus(doc: Document, change: () => void): void {
+  const held = doc.activeElement as HTMLElement | null;
+  try {
+    change();
+  } finally {
+    const now = doc.activeElement;
+    if (held !== now && held?.isConnected && (now === null || now === doc.body)) held.focus({ preventScroll: true });
+  }
+}
+
 // orderChildren puts nodes into parent in the given order. In steady state
 // nothing moves, so keyboard focus and a screen reader's position inside a
-// node survive the render. A node that does move keeps them too through
-// Element.moveBefore; without it insertBefore detaches the node and a focus
-// inside it falls to the body. It walks element siblings from the first, so a
-// child it does not manage (a placeholder) ends up after the managed ones.
+// node survive the render; a focus inside a node that does move is kept
+// (moveNode, keepFocus). It walks element siblings from the first, so a child
+// it does not manage (a placeholder) ends up after the managed ones.
 export function orderChildren(parent: Element, nodes: Iterable<Element>): void {
-  let prev: Element | null = null;
-  for (const node of nodes) {
-    const target: Element | null = prev ? prev.nextElementSibling : parent.firstElementChild;
-    if (node !== target) {
-      // moveBefore throws for a node outside the parent's tree, as a new node is; this guard is stricter and moves only a node already in parent with it.
-      if (node.parentNode === parent && typeof parent.moveBefore === "function") parent.moveBefore(node, target);
-      else parent.insertBefore(node, target);
+  keepFocus(parent.ownerDocument, () => {
+    let prev: Element | null = null;
+    for (const node of nodes) {
+      const target: Element | null = prev ? prev.nextElementSibling : parent.firstElementChild;
+      if (node !== target) moveNode(parent, node, target);
+      prev = node;
     }
-    prev = node;
-  }
+  });
 }
 
 // part finds an element of a card's static markup by id, looking only inside

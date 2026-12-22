@@ -106,10 +106,6 @@ export class SettingsPanel {
     this.open?.form.setHideInactive(hide);
   }
 
-  public destroy(): void {
-    this.open?.form.destroy();
-  }
-
   // build fills the panel with a form built from the saved config and its
   // actions bar.
   private build(): OpenForm {
@@ -184,13 +180,11 @@ export class SettingsPanel {
   }
 
   private close(): void {
-    const open = this.open;
     this.open = null;
     this.dirty = false;
     this.el.hidden = true;
     this.host.expandedChanged();
     this.el.textContent = "";
-    open?.form.destroy();
   }
 
   // reload rebuilds the open form from the current config after an

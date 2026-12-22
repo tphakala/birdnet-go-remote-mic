@@ -15,6 +15,14 @@
 //   - an Available Devices card patched in place: after the device's name and
 //     capabilities change between polls, a selection in its id row survives and
 //     the card shows the new text (also once);
+//   - the focus in a device card's settings form while the card moves or is
+//     rebuilt, with Element.moveBefore and, as in Safari, without it, and that
+//     a rebuild leaves the focused field in the window, and that a focused
+//     control of the card itself keeps its focus or hands it to Settings (also
+//     once);
+//   - the settings form's selects: their labels and descriptions, and what a
+//     pick in each does to the other fields; and what a save sends, a save the
+//     appliance refuses, and Opus on hardware without 48 kHz (also once);
 //   - the native <dialog> modals: the confirm dialog open (audited like a view,
 //     in every combination), and, once, that Cancel takes focus, Escape and an
 //     outside click close a confirm and return focus, the access-token
@@ -55,7 +63,7 @@ import { existsSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { startMockServer, type MockServer } from "./mock-server.ts";
+import { startMockServer, type DevicesEdit, type MockServer } from "./mock-server.ts";
 import type { Browser, BrowserContext, Page, Playwright } from "./playwright.d.ts";
 import type { UpdatePhase } from "../src/lib/types.ts";
 
@@ -250,14 +258,21 @@ function auditContrast(opts: { scope: string | null; smallTokens: string[]; aa: 
   // order (bottom first): the background colour, then each background image
   // from the last listed (bottom) to the first (top). A gradient whose stops are
   // all equal is a solid layer; any other gradient contributes each stop as a
-  // candidate, and the audit keeps the worst.
+  // candidate, and the audit keeps the worst. A gradient drawn once at a size in
+  // px is an icon beside the text (a select's arrow), not a ground under it.
   let imageBackgrounds = 0;
   function paintLayers(cs: CSSStyleDeclaration): RGBA[][] {
     const out: RGBA[][] = [];
     const bg = parse(cs.backgroundColor);
     if (bg && bg.a > 0) out.push([bg]);
-    for (const layer of layers(cs.backgroundImage).reverse()) {
+    if (cs.backgroundImage === "none") return out;
+    const sizes = layers(cs.backgroundSize);
+    const repeats = layers(cs.backgroundRepeat);
+    for (const [i, layer] of [...layers(cs.backgroundImage).entries()].reverse()) {
+      // A list shorter than the images repeats from its start.
+      const icon = repeats[i % repeats.length] === "no-repeat" && /^[\d.]+px [\d.]+px$/.test(sizes[i % sizes.length] ?? "");
       if (layer.includes("gradient(")) {
+        if (icon) continue;
         const stops = (layer.match(/rgba?\([^)]*\)|color\(srgb[^)]*\)/g) ?? [])
           .map(parse)
           .filter((c): c is RGBA => c !== null);
@@ -558,25 +573,17 @@ function auditContained(opts: { box: string; scope: string }): ContainResult {
     }
     return parts.join(" > ");
   };
-  // Content inside a clipping ancestor below the box (a dropdown's value
-  // group) cannot paint past it.
-  const clipped = (el: Element): boolean => {
-    for (let cur = el.parentElement; cur && cur !== box; cur = cur.parentElement) {
-      if (getComputedStyle(cur).overflowX !== "visible") return true;
-    }
-    return false;
-  };
   let checked = 0;
   const offenders: ContainResult["offenders"] = [];
   // The scope itself is measured too: its parent is the box, so a scope that
   // passes the card is reported rather than hiding its children.
   for (const el of [scope, ...scope.querySelectorAll("*")]) {
-    // A closed dropdown menu stays laid out at opacity 0.
+    // Skip what is not painted, such as a switch's visually hidden input.
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const r = el.getBoundingClientRect();
-    if (r.width === 0 || clipped(el)) continue;
-    // Only the scope's content counts as measured, so a scope that clips all
-    // of it still reads as nothing measured.
+    if (r.width === 0) continue;
+    // Only the scope's content counts as measured, so an empty scope reads as
+    // nothing measured.
     if (el !== scope) checked++;
     if (r.right <= b.right + 1) continue;
     // Report the element that sticks out of its parent (a button, not also its
@@ -1068,6 +1075,304 @@ async function checkAvailablePatch(page: Page, server: MockServer, findings: Fin
   }
 }
 
+// pollNow makes the UI read the API at once, as it does when a hidden page
+// shows again (AppStore.setPageHidden), so a check need not wait out the 3 s
+// poll. A reload undoes the override.
+async function pollNow(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  });
+}
+
+// deviceCard, settingsField and openSettings reach the Dashboard card of the
+// device whose id starts with device, a field of its settings form by the end of
+// its id, and the form itself.
+const deviceCard = (device: string): string => `#channel-rack .rack-card:has([title*="${device}"])`;
+const settingsField = (device: string, name: string): string => `${deviceCard(device)} [id$="-${name}"]`;
+async function openSettings(page: Page, device: string): Promise<void> {
+  const toggle = `${deviceCard(device)} .card-settings-toggle`;
+  await page.waitForSelector(toggle, { state: "visible", timeout: RECOVERY_MS });
+  await page.click(toggle);
+  await page.waitForSelector(settingsField(device, "rate"), { state: "visible", timeout: RECOVERY_MS });
+}
+
+// checkMovedCardFocus focuses the codec mode select in a device card's settings
+// form and checks that it still has the focus after the card moved (the device
+// order changed) and after it was rebuilt around the form (its device was
+// unplugged, and plugged in again), with Element.moveBefore and without it, as
+// in Safari. After a rebuild the select must also be in the window, from
+// wherever in the window it was. It uses the last card, because the others move
+// around the first one and all change height above it. A focused control of the
+// card itself is rebuilt with it: Settings takes the focus again, and Copy URL,
+// which goes when the device is unplugged, hands it to Settings and says so. The
+// check ends by reloading the page, which brings moveBefore back.
+async function checkMovedCardFocus(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
+  const where = "focus in a moved card";
+  const fail = (key: string, detail: string): void => {
+    findings.push({ kind: "focus", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
+  };
+  const first = "#channel-rack .rack-card:first-of-type";
+  const last = "#channel-rack .rack-card:last-of-type";
+  const meters = ".meter-track-wrapper";
+  const mode = "#channel-rack .device-settings [id$='-mode']";
+  const change = async (edit: DevicesEdit | undefined, done: string): Promise<void> => {
+    server.editDevices(edit);
+    await pollNow(page);
+    await page.waitForSelector(done, { state: "attached", timeout: RECOVERY_MS });
+  };
+  try {
+    await page.evaluate(() => {
+      location.hash = "#/dashboard";
+    });
+    await page.waitForSelector(`${last} ${meters}`, { state: "visible", timeout: RECOVERY_MS });
+    await page.click(`${last} .card-settings-toggle`);
+    for (const how of ["with moveBefore", "without moveBefore"]) {
+      if (how === "without moveBefore") await page.evaluate(() => delete (Element.prototype as Partial<Element>).moveBefore);
+      for (const at of ["start", "center", "end"] as const) {
+        for (const [what, edit, done] of [
+          ["moved", { reverse: true }, `${first} .device-settings`],
+          ["moved back", undefined, `${last} .device-settings`],
+          ["unplugged", { unplugged: true }, `${last}:not(:has(${meters})) .device-settings`],
+          ["plugged in again", undefined, `${last}:has(${meters}) .device-settings`],
+        ] as const) {
+          await page.evaluate((o: { sel: string; at: ScrollLogicalPosition }) => {
+            const el = document.querySelector<HTMLElement>(o.sel);
+            el?.focus({ preventScroll: true });
+            el?.scrollIntoView({ block: o.at });
+          }, { sel: mode, at });
+          await change(edit, done);
+          const after = await page.evaluate(async (sel: string) => {
+            // Scroll anchoring adjusts the page while it draws the next frame.
+            for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+            const el = document.querySelector(sel);
+            const box = el?.getBoundingClientRect();
+            return { focused: el !== null && el === document.activeElement, top: box?.top ?? NaN, bottom: box?.bottom ?? NaN, height: innerHeight };
+          }, mode);
+          const when = `${what} ${how}, from the ${at} of the window`;
+          if (!after.focused) fail(when, `the codec mode select lost the focus in a card ${when}`);
+          else if (!what.startsWith("moved") && !(after.top >= -1 && after.bottom <= after.height + 1)) {
+            fail(when, `the focused codec mode select is at ${Math.round(after.top)} to ${Math.round(after.bottom)}px of a ${after.height}px window in a card ${when}`);
+          }
+        }
+      }
+    }
+    for (const [control, said] of [
+      [".card-settings-toggle", ""],
+      [".copy-btn", "Replay: the Copy URL button went away because the device stopped streaming. Focus moved to its device settings."],
+    ] as const) {
+      await page.evaluate(() => document.getElementById("dashboard-announce")?.replaceChildren());
+      await page.focus(`${last} ${control}`);
+      await change({ unplugged: true }, `${last}:not(:has(${meters}))`);
+      const after = await page.evaluate(async (sel: string) => {
+        // announce writes its text on the next frame.
+        for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+        return { focused: document.activeElement === document.querySelector(sel), said: document.getElementById("dashboard-announce")?.textContent ?? "" };
+      }, `${last} .card-settings-toggle`);
+      if (!after.focused) fail(`${control} rebuilt`, `focus on ${control} did not end on Settings when the card was rebuilt`);
+      if (after.said !== said) fail(`${control} announced`, `with focus on ${control} the rebuild said "${after.said}", want "${said}"`);
+      await change(undefined, `${last}:has(${meters})`);
+    }
+  } catch (err) {
+    fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    server.editDevices();
+    await page.reload();
+  }
+}
+
+// checkSettingsSelects drives the settings form's native selects: their labels
+// and descriptions (on the first card, whose two streams add the streams note),
+// that a pick in each marks a fresh form dirty (each on another card, so nothing
+// reloads), and, on a card whose bitrate follows the default, an invalid rate,
+// the codec mode's effect on the other fields, and the default bitrate until one
+// is picked by hand. Last, on a PCM device with four channels, that a switch to
+// Opus and back keeps the PCM rate and channels, and what was changed meanwhile.
+async function checkSettingsSelects(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
+  const where = "settings selects";
+  const fail = (key: string, detail: string): void => {
+    findings.push({ kind: "render", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
+  };
+  // The card whose form is under test, set by open.
+  let card = "";
+  const id = (name: string): string => `${card} [id$="-${name}"]`;
+  const open = async (device: string): Promise<void> => {
+    card = deviceCard(device);
+    await openSettings(page, device);
+  };
+  const pick = async (name: string, value: string): Promise<void> => {
+    await page.selectOption(id(name), value);
+  };
+  // state reads the fields a select can change, as one comparable string.
+  const state = (): Promise<string> =>
+    page.evaluate((c: string) => {
+      const select = (name: string): HTMLSelectElement | null => document.querySelector(`${c} [id$="-${name}"]`);
+      const rate = select("rate");
+      const bitrate = select("bitrate");
+      const badge = document.querySelector<HTMLElement>(`${c} .staged-badge`);
+      const group = document.querySelector(`${c} .channel-select`);
+      const channels = [...group?.querySelectorAll<HTMLInputElement>("input:checked") ?? []].map((b) => b.value).join("+");
+      return [
+        select("mode")?.value,
+        `rate ${rate?.value}${rate?.getAttribute("aria-invalid") === "true" ? " invalid" : ""}`,
+        `channels ${channels}${group?.getAttribute("aria-label")?.includes("Opus") ? " (Opus)" : ""}`,
+        bitrate?.checkVisibility() ? `bitrate ${bitrate.value}` : "no bitrate",
+        badge?.hidden === false ? "dirty" : "clean",
+      ].join(", ");
+    }, card);
+  const expect = async (after: string, want: string): Promise<void> => {
+    const got = await state();
+    if (got !== want) fail(after, `after ${after} the form shows "${got}", want "${want}"`);
+  };
+  try {
+    await page.evaluate(() => {
+      location.hash = "#/dashboard";
+    });
+    await open("usb:0d8c:0014");
+    const wiring = await page.evaluate((c: string) => [...document.querySelectorAll<HTMLSelectElement>(`${c} select`)].map((s) => {
+      const described = (s.getAttribute("aria-describedby") ?? "").split(" ").map((d) => (document.getElementById(d) ? d.replace(/^set-\d+-/, "") : `missing ${d}`));
+      return `${s.labels[0]?.textContent ?? "no label"}: ${described.join(" ")}`;
+    }).join("; "), card);
+    const want = "Sample Rate (Hz): rate-err rate-hint; Stream Codec Mode: mode-hint streams-note; Opus Bitrate: bitrate-hint streams-note";
+    if (wiring !== want) fail("labels", `the selects are labelled and described as "${wiring}", want "${want}"`);
+
+    await expect("opening", "opus, rate 48000, channels 1 (Opus), bitrate 96000, clean");
+    await pick("bitrate", "64000");
+    await expect("a bitrate pick", "opus, rate 48000, channels 1 (Opus), bitrate 64000, dirty");
+    await open("file:");
+    await expect("opening the file source", "opus, rate 48000, channels 1 (Opus), bitrate 128000, clean");
+    await pick("mode", "pcm");
+    await expect("a mode pick", "pcm, rate 48000, channels 1, no bitrate, dirty");
+    // Hedge: Opus, one of two channels, the default bitrate.
+    await open("usb:0c76:161f");
+    await expect("opening Hedge", "opus, rate 48000, channels 1 (Opus), bitrate 128000, clean");
+    await pick("rate", "88200");
+    await expect("an 88.2 kHz pick in Opus", "opus, rate 88200 invalid, channels 1 (Opus), bitrate 128000, dirty");
+    await page.click(`${card} .settings-actions .btn-primary`);
+    const rejected = await page.evaluate((s: { rate: string; name: string }) => {
+      const rate = document.querySelector(s.rate);
+      const name = document.querySelector(s.name);
+      return {
+        focused: rate !== null && document.activeElement === rate,
+        marked: rate !== null && name !== null && getComputedStyle(rate).backgroundColor !== getComputedStyle(name).backgroundColor,
+      };
+    }, { rate: id("rate"), name: id("name") });
+    if (!rejected.focused) fail("rejected save focus", "Save with an invalid rate did not move focus to the rate select");
+    if (!rejected.marked) fail("invalid rate look", "an invalid rate select looks like a valid text field");
+    await pick("mode", "pcm");
+    await expect("a switch to PCM", "pcm, rate 88200, channels 1, no bitrate, dirty");
+    await pick("mode", "opus");
+    await expect("a switch back to Opus", "opus, rate 48000, channels 1 (Opus), bitrate 128000, dirty");
+    await page.click(`${card} .channel-checkbox:nth-child(2)`);
+    await expect("adding a channel", "opus, rate 48000, channels 1+2 (Opus), bitrate 256000, dirty");
+    await pick("bitrate", "192000");
+    await page.click(`${card} .channel-checkbox:nth-child(2)`);
+    await expect("picking a bitrate and removing the channel", "opus, rate 48000, channels 1 (Opus), bitrate 192000, dirty");
+
+    // Feeder: PCM at 96 kHz, given four channels.
+    server.editDevices({ supportedChannels: [1, 2, 3, 4] });
+    await page.reload();
+    await open("hw:5,0");
+    await expect("opening Feeder", "pcm, rate 96000, channels 1, no bitrate, clean");
+    for (const ch of [2, 3, 4]) await page.click(`${card} .channel-checkbox:nth-child(${ch})`);
+    await expect("adding three channels", "pcm, rate 96000, channels 1+2+3+4, no bitrate, dirty");
+    await pick("mode", "opus");
+    await expect("a switch from PCM to Opus", "opus, rate 48000, channels 1+2 (Opus), bitrate 256000, dirty");
+    await pick("mode", "pcm");
+    await expect("a switch back to PCM", "pcm, rate 96000, channels 1+2+3+4, no bitrate, dirty");
+    await pick("mode", "opus");
+    await pick("rate", "88200");
+    await pick("mode", "pcm");
+    await expect("a rate change in Opus and a switch back", "pcm, rate 88200, channels 1+2+3+4, no bitrate, dirty");
+    await pick("mode", "opus");
+    await page.click(`${card} .channel-checkbox:nth-child(1)`);
+    await pick("mode", "pcm");
+    await expect("a channel change in Opus and a switch back", "pcm, rate 88200, channels 2, no bitrate, dirty");
+  } catch (err) {
+    fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    server.editDevices();
+    await page.reload();
+  }
+}
+
+// checkSettingsSave edits device settings and checks the entry each save sends,
+// that a rate the appliance refuses is marked on its field, and that a device
+// saved as Opus opens on PCM, and says so, on hardware without 48 kHz.
+async function checkSettingsSave(page: Page, server: MockServer, findings: Finding[]): Promise<void> {
+  const where = "settings save";
+  const fail = (key: string, detail: string): void => {
+    findings.push({ kind: "render", where, key: `${where}: ${key}`, detail: `${where}: ${detail}` });
+  };
+  const save = (device: string): Promise<void> => page.click(`${deviceCard(device)} .settings-actions .btn-primary`);
+  // saved saves the form, waits until it closed, and returns what was sent.
+  const saved = async (device: string): Promise<string> => {
+    await save(device);
+    await page.waitForFunction((sel: string) => document.querySelector(sel) === null, `${deviceCard(device)} .device-settings`, { timeout: RECOVERY_MS });
+    const d = server.patchedDevices().find((x) => x.device.startsWith(device));
+    return d ? `${d.name} ${d.path} ${d.mode} ${d.rate} ${d.channels.join("+")} bitrate ${d.opus?.bitrate ?? "none"} quiet ${d.quietAlert}` : "nothing";
+  };
+  const expect = (what: string, got: string, want: string): void => {
+    if (got !== want) fail(what, `${what}: got "${got}", want "${want}"`);
+  };
+  const HEDGE = "usb:0c76:161f";
+  const FEEDER = "hw:5,0";
+  try {
+    await page.evaluate(() => {
+      location.hash = "#/dashboard";
+    });
+    await openSettings(page, HEDGE);
+    await page.focus(settingsField(HEDGE, "name"));
+    await page.keyboard.type("2");
+    const dirty = await page.evaluate((sel: string) => document.querySelector<HTMLElement>(sel)?.hidden === false, `${deviceCard(HEDGE)} .staged-badge`);
+    if (!dirty) fail("typing", "typing in Device Name did not mark the form unsaved");
+    await page.focus(settingsField(HEDGE, "path"));
+    await page.keyboard.type("2");
+    await page.click(`${deviceCard(HEDGE)} .channel-checkbox:nth-child(2)`);
+    expect("a save on the default bitrate", await saved(HEDGE), "Hedge2 /hedge2 opus 48000 1+2 bitrate 0 quiet true");
+    await openSettings(page, HEDGE);
+    await page.selectOption(settingsField(HEDGE, "bitrate"), "192000");
+    expect("a save of a picked bitrate", await saved(HEDGE), "Hedge /hedge opus 48000 1 bitrate 192000 quiet true");
+    await openSettings(page, HEDGE);
+    await page.selectOption(settingsField(HEDGE, "mode"), "pcm");
+    await page.selectOption(settingsField(HEDGE, "rate"), "96000");
+    expect("a save as PCM", await saved(HEDGE), "Hedge /hedge pcm 96000 1 bitrate 128000 quiet true");
+
+    // Feeder is the fifth device of the config.
+    server.refuseConfig({ field: "devices[4].rate", reason: "not supported by the device" });
+    await openSettings(page, FEEDER);
+    await page.selectOption(settingsField(FEEDER, "rate"), "192000");
+    await save(FEEDER);
+    await page.waitForSelector(`${deviceCard(FEEDER)} .form-field.invalid`, { state: "visible", timeout: RECOVERY_MS });
+    const refused = await page.evaluate((sel: string) => {
+      const el = document.querySelector(sel);
+      return `${el?.getAttribute("aria-invalid")}, ${el === document.activeElement ? "focused" : "not focused"}, ${el?.closest(".form-field")?.querySelector(".field-error")?.textContent}`;
+    }, settingsField(FEEDER, "rate"));
+    expect("a refused rate", refused, "true, focused, Not supported by the device.");
+    server.refuseConfig();
+
+    server.editDevices({ supportedRates: [32000, 96000] });
+    await page.reload();
+    await openSettings(page, HEDGE);
+    const coerced = await page.evaluate((c: string) => {
+      const select = (name: string): HTMLSelectElement | null => document.querySelector(`${c} [id$="-${name}"]`);
+      const unsaved = document.querySelector<HTMLElement>(`${c} .staged-badge`)?.hidden === false;
+      return `${select("mode")?.value} of ${select("mode")?.options.length}, rate ${select("rate")?.value}, ${unsaved ? "unsaved" : "clean"}`;
+    }, deviceCard(HEDGE));
+    expect("Opus without 48 kHz", coerced, "pcm of 1, rate 32000, unsaved");
+    const told = await page.evaluate(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("Hedge does not support Opus") === true));
+    if (!told) fail("downgrade notice", "no toast said that Hedge does not support Opus");
+  } catch (err) {
+    fail("setup", `a step did not finish: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    server.refuseConfig();
+    server.editDevices();
+    await page.reload();
+  }
+}
+
 // TABLET_WIDTH is a viewport inside the band where the Stream Status table
 // needs its source-id wrap rule: narrower, the table scrolls in its box with
 // or without the rule; wider, it fits either way.
@@ -1376,7 +1681,12 @@ async function sweep(flags: Flags, browser: Browser, server: MockServer): Promis
     // first one is enough.
     if (combo === combos[0]) {
       await checkRetryFocus(page, server, views, findings);
-      if (views.includes("dashboard")) await checkAvailablePatch(page, server, findings);
+      if (views.includes("dashboard")) {
+        await checkAvailablePatch(page, server, findings);
+        await checkMovedCardFocus(page, server, findings);
+        await checkSettingsSelects(page, server, findings);
+        await checkSettingsSave(page, server, findings);
+      }
       if (views.includes("system")) {
         await checkModals(page, server, findings);
         await checkStreamTableFits(browser, serverUrl, findings);

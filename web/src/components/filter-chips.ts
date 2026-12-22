@@ -9,7 +9,7 @@ import { h, setText } from "../lib/ui.ts";
 import type { ToastType } from "./toast.ts";
 
 // Module counter for unique label ids, so each group's aria-labelledby points at
-// its own label (mirrors custom-dropdown's dropdownSeq).
+// its own label (as device-settings' formSeq does).
 let chipsSeq = 0;
 
 export interface ChipOption {
