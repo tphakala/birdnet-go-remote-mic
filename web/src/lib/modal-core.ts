@@ -11,7 +11,7 @@ export interface DialogPort {
   returnValue: string;
   showModal(): void;
   close(returnValue?: string): void;
-  addEventListener(type: "cancel" | "close", listener: (ev: { preventDefault(): void }) => void): void;
+  addEventListener(type: "cancel" | "close", listener: (ev: { preventDefault(): void }) => void, options?: { once?: boolean }): void;
 }
 
 // CONFIRM_VALUE is the returnValue of a confirm dialog's confirming button.
@@ -24,18 +24,27 @@ export class TransientDialogs {
 
   // ask shows dialog as a modal and resolves once it has closed: true only when
   // it closed with CONFIRM_VALUE, false for every other close (Cancel, Escape,
-  // a click outside, closeAll). dispose runs once after the close.
+  // a click outside, closeAll). It rejects when showModal() throws. dispose runs
+  // once either way. The same dialog may be asked again once ask has settled.
   ask(dialog: DialogPort, dispose: () => void = () => {}): Promise<boolean> {
     return new Promise((resolve) => {
+      // A close that sets no value (Escape, closeAll) keeps the earlier one.
+      dialog.returnValue = "";
+      try {
+        dialog.showModal();
+      } catch (err) {
+        dispose();
+        throw err;
+      }
+      // Tracked and listened to only once open, so a failed ask leaves nothing
+      // behind. The close event fires in a later task, so this is in time.
+      this.open.add(dialog);
       dialog.addEventListener("close", () => {
         this.open.delete(dialog);
         const confirmed = dialog.returnValue === CONFIRM_VALUE;
-        dialog.returnValue = "";
         dispose();
         resolve(confirmed);
-      });
-      dialog.showModal();
-      this.open.add(dialog);
+      }, { once: true });
     });
   }
 

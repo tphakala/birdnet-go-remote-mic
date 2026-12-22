@@ -35,6 +35,7 @@ import type {
   Notification,
   NotificationSnapshot,
   SystemInfo,
+  UpdatePhase,
   UpdateStatus,
 } from "../src/lib/types.ts";
 
@@ -480,6 +481,9 @@ export interface MockServer {
   // an appliance with an access token does for a client without it, until it is
   // called with false.
   requireAuth(on: boolean): void;
+  // setUpdatePhase sets the update phase GET /system reports, until it is
+  // called again. The fixture's is "idle", which ends an update the page follows.
+  setUpdatePhase(phase: UpdatePhase): void;
   close(): Promise<void>;
 }
 
@@ -493,11 +497,12 @@ function eventFilter(req: IncomingMessage): Set<string> | null {
 }
 
 // startMockServer serves distDir and the mock API on 127.0.0.1:port (0 picks a
-// free port). Four test hooks sit beside the API: POST /__mock/notify pushes
+// free port). Five test hooks sit beside the API: POST /__mock/notify pushes
 // the live error notification; POST /__mock/fail (or the returned failPaths)
 // makes chosen GET paths answer 503; POST /__mock/edit-available (or
-// editAvailable) changes the available device between polls; and POST
-// /__mock/auth (or requireAuth) turns the 401 on and off.
+// editAvailable) changes the available device between polls; POST
+// /__mock/auth (or requireAuth) turns the 401 on and off; and POST
+// /__mock/update (or setUpdatePhase) moves an update through its phases.
 export async function startMockServer(distDir: string, port: number = DEFAULT_PORT): Promise<MockServer> {
   const root = resolve(distDir);
   // Each open event stream, with the event types its ?events= filter asked
@@ -524,6 +529,8 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
   let available: AvailableDevice[] = AVAILABLE;
   // Whether the API answers 401, as it does without a valid access token.
   let authRequired = false;
+  // The update phase GET /system reports.
+  let updatePhase: UpdatePhase = UPDATE.phase;
 
   async function serveStatic(pathname: string, res: ServerResponse): Promise<void> {
     const rel = pathname === "/" ? "index.html" : decodeURIComponent(pathname).replace(/^\/+/, "");
@@ -555,7 +562,7 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
       case "GET /config":
         return sendJSON(res, 200, CONFIG);
       case "GET /system":
-        return sendJSON(res, 200, SYSTEM);
+        return sendJSON(res, 200, { ...SYSTEM, update: { ...UPDATE, phase: updatePhase } });
       case "GET /system/certificate":
         return sendJSON(res, 200, CERTIFICATE);
       case "GET /system/certificate/pem":
@@ -638,6 +645,14 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
       res.writeHead(204);
       res.end();
       return;
+    } else if (url.pathname === "/__mock/update" && method === "POST") {
+      // Test hook for manual runs: sent while the Update confirm is open,
+      // ?phase=installing lets confirming it open the install modal; ?phase=failed
+      // (or idle) then ends the update.
+      setUpdatePhase((url.searchParams.get("phase") || UPDATE.phase) as UpdatePhase);
+      res.writeHead(204);
+      res.end();
+      return;
     } else if (url.pathname === "/__mock/edit-available" && method === "POST") {
       // Test hook for manual runs: ?name=&maxRate= edits the available device,
       // and no parameters put it back.
@@ -663,6 +678,10 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
 
   function requireAuth(on: boolean): void {
     authRequired = on;
+  }
+
+  function setUpdatePhase(phase: UpdatePhase): void {
+    updatePhase = phase;
   }
 
   function editAvailable(edit?: AvailableEdit): void {
@@ -691,6 +710,7 @@ export async function startMockServer(distDir: string, port: number = DEFAULT_PO
     failPaths,
     editAvailable,
     requireAuth,
+    setUpdatePhase,
     close(): Promise<void> {
       clearInterval(levelTimer);
       clearInterval(heartbeatTimer);

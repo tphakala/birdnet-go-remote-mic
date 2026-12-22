@@ -18,6 +18,7 @@ declare module "node:assert/strict" {
     deepEqual(actual: unknown, expected: unknown, message?: string): void;
     ok(value: unknown, message?: string): asserts value;
     throws(fn: () => unknown, error?: new (...args: never[]) => Error, message?: string): void;
+    rejects(promise: Promise<unknown>, error?: { name: string }, message?: string): Promise<void>;
     fail(message?: string): never;
   }
   const assert: StrictAssert;

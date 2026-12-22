@@ -2,21 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CONFIRM_VALUE, HeldDialog, TransientDialogs, type DialogPort } from "../src/lib/modal-core.ts";
 
-type Listener = (ev: { preventDefault(): void }) => void;
-
 // FakeDialog stands in for HTMLDialogElement: close() takes effect at once and
 // queues the close event, which flush() delivers, as the browser fires it in a
-// later task.
-class FakeDialog implements DialogPort {
+// later task. As in a browser, showModal() does nothing on a dialog already open
+// as a modal and throws on one that is not in the page.
+class FakeDialog extends EventTarget implements DialogPort {
   open = false;
+  connected = true;
   returnValue = "";
   shows = 0;
   closes = 0;
-  private readonly listeners = new Map<string, Listener[]>();
   private pending = 0;
 
   showModal(): void {
-    if (this.open) throw new Error("showModal on an open dialog");
+    if (this.open) return;
+    if (!this.connected) throw new DOMException("showModal refused", "InvalidStateError");
     this.open = true;
     this.shows++;
   }
@@ -27,40 +27,56 @@ class FakeDialog implements DialogPort {
     if (returnValue !== undefined) this.returnValue = returnValue;
     this.pending++;
   }
-  addEventListener(type: "cancel" | "close", listener: Listener): void {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
-  }
-  listenerCount(type: "cancel" | "close"): number {
-    return this.listeners.get(type)?.length ?? 0;
-  }
   flush(): void {
-    for (; this.pending > 0; this.pending--) for (const l of this.listeners.get("close") ?? []) l({ preventDefault() {} });
+    for (; this.pending > 0; this.pending--) this.dispatchEvent(new Event("close"));
   }
   // escape is a close request: it closes unless a cancel listener refuses, or
   // always when forced (a browser ignoring preventDefault).
   escape(forced = false): void {
-    let prevented = false;
-    for (const l of this.listeners.get("cancel") ?? []) l({ preventDefault: () => { prevented = true; } });
-    if (forced || !prevented) this.close();
+    const allowed = this.dispatchEvent(new Event("cancel", { cancelable: true }));
+    if (forced || allowed) this.close();
   }
 }
 
-test("ask resolves true only for the confirming button", async () => {
+test("ask resolves true only for the confirming button, each time the same dialog is asked", async () => {
+  const dialogs = new TransientDialogs();
+  const d = new FakeDialog();
+  let asked = 0;
+  let disposed = 0;
   for (const [how, want] of [
-    [(d: FakeDialog) => d.close(CONFIRM_VALUE), true],
-    [(d: FakeDialog) => d.close("cancel"), false],
-    [(d: FakeDialog) => d.escape(), false],
+    [() => d.close(CONFIRM_VALUE), true],
+    [() => d.close("cancel"), false],
+    [() => d.escape(), false],
+    [() => d.close(CONFIRM_VALUE), true],
   ] as const) {
-    const d = new FakeDialog();
-    let disposed = 0;
-    const p = new TransientDialogs().ask(d, () => disposed++);
+    // A value left from an earlier close must not answer this ask.
+    d.returnValue = CONFIRM_VALUE;
+    asked++;
+    const p = dialogs.ask(d, () => disposed++);
     assert.equal(d.open, true);
-    how(d);
+    how();
     d.flush();
     assert.equal(await p, want);
-    assert.equal(disposed, 1);
-    assert.equal(d.returnValue, "");
+    assert.equal(disposed, asked, "each ask disposes once, on its own close");
   }
+});
+
+test("ask rejects, disposes and leaves nothing behind when the dialog cannot be shown", async () => {
+  const dialogs = new TransientDialogs();
+  const d = new FakeDialog();
+  d.connected = false;
+  let disposed = 0;
+  await assert.rejects(dialogs.ask(d, () => disposed++), { name: "InvalidStateError" });
+  assert.equal(disposed, 1);
+  dialogs.closeAll();
+  assert.equal(d.closes, 0, "a dialog that never opened is not tracked");
+  // A listener left from the failed ask would dispose again and take this answer.
+  d.connected = true;
+  const p = dialogs.ask(d);
+  d.close(CONFIRM_VALUE);
+  d.flush();
+  assert.equal(await p, true);
+  assert.equal(disposed, 1);
 });
 
 test("closeAll cancels every open dialog and leaves a confirmed one confirmed", async () => {

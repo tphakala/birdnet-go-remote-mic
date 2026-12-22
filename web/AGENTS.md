@@ -110,7 +110,7 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   Every non-trivial decision (filtering, grouping, formatting, diffing,
   validation) belongs here, with a matching `test/*.test.ts` run by
   `node:test`.
-- `e2e/`: the rendered sweep (`task web:sweep`, about 90 s, not in `check`).
+- `e2e/`: the rendered sweep (`task web:sweep`, about 2 min, not in `check`).
   `mock-server.ts` serves a compiled UI with fixture data for every endpoint
   (run it alone to look at the UI: `node web/e2e/mock-server.ts <dir> [port]`);
   `sweep.ts` drives Playwright's Chromium over every view in both themes at
@@ -122,7 +122,10 @@ progressive enhancement that degrades gracefully without it; no polyfills.
   entry. It also opens the confirm dialog (audited in every
   combination) and, once, drives the confirm, access-token and restart modals
   through Escape, an outside click and focus return (`MockServer.requireAuth`,
-  or `POST /__mock/auth?required=1` on a running mock, answers 401). It also
+  or `POST /__mock/auth?required=1` on a running mock, answers 401), and shows
+  the update modal over an open confirm, ends the update and shows it again
+  (`MockServer.setUpdatePhase`, or `POST /__mock/update?phase=installing` on a
+  running mock while the Update confirm is open). It also
   opens a device settings panel in every combination (audited, plus a check
   that it stays inside its card) and checks once, at 768 px, that the Stream
   Status table fits its scroll box. Run it after layout, colour, type or focus changes; keep the fixtures
