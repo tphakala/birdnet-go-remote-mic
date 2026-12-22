@@ -538,7 +538,7 @@ func (a *appliance) pump(rt *deviceRuntime) {
 			// Because a stage encodes only while a client plays, an encode fault
 			// surfaces at a client's PLAY, not at open (see retrySettle).
 			if err != nil && a.ctx.Err() == nil {
-				log.Printf("%s (%s): capture pipeline stopped: %v", rt.dev.Name, sr.stream.Path, err)
+				log.Printf("%s: capture pipeline stopped: %v", streamLabel(rt.dev.Name, sr.stream.Path), err)
 				stageOnce.Do(func() { stageErr, faultPath = err, sr.stream.Path })
 				_ = rt.fanout.Close()
 			}

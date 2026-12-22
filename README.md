@@ -746,9 +746,11 @@ For a local end-to-end check without hardware, use the ALSA loopback
 - Each stream queues about 8 s of audio in front of its encoder (at most
   8 MiB, so less for many channels at a very high rate, unless the capture
   buffer is larger). When other programs keep the encoder short of CPU for a
-  few seconds, the audio arrives late, in a burst, instead of being lost. Load
+  few seconds, the audio arrives late, in a burst, instead of being lost. An
+  Opus stream that falls more than 3 s behind is encoded with less effort until
+  it has caught up, so its quality can drop for a moment under heavy load. Load
   that lasts longer, or that holds up the capture itself for longer than its
-  buffer, still drops audio.
+  buffer, can still drop audio.
 - Practical limits are hardware, not software: ALSA `hw:` devices are
   single-client (the config rejects a device id used twice, and a second entry
   that resolves to hardware another entry already captures from is skipped), USB isochronous

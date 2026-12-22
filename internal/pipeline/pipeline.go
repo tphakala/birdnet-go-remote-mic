@@ -283,10 +283,12 @@ func (pcmStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 type opusEncoder interface {
 	Encode(pcm []int16, buf []byte) (int, error)
 	Reset()
+	SetComplexity(complexity int) error
 }
 
 type opusStage struct {
 	bitrate int
+	name    string // the stream, for the log
 	// newEncoder builds the stage's encoder; nil means newOpusEncoder.
 	newEncoder func(opus.EncoderConfig) (opusEncoder, error)
 }
@@ -299,8 +301,12 @@ func newOpusEncoder(cfg opus.EncoderConfig) (opusEncoder, error) {
 // NewOpus returns an Opus encode stage. It requires 48 kHz capture with one or
 // two channels (mono or stereo) and emits one Opus packet per 60 ms of mono
 // (2880 samples) or 40 ms of stereo (1920 samples per channel); a trailing
-// partial packet at teardown is dropped.
-func NewOpus(cfg config.Opus) Stage { return &opusStage{bitrate: cfg.Bitrate} }
+// partial packet at teardown is dropped. While the stream is more than 3 s
+// behind its capture the stage encodes at a lower complexity (see
+// complexitySwitch); name labels the log lines about that.
+func NewOpus(cfg config.Opus, name string) Stage {
+	return &opusStage{bitrate: cfg.Bitrate, name: name}
+}
 
 func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) error {
 	rate, ch := src.Negotiated()
@@ -315,10 +321,11 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 	// The encoder is built up front even though a stream usually starts with no
 	// client, so a configuration the encoder rejects fails the stream at open
 	// rather than later, at some client's PLAY.
-	enc, err := newEncoder(opus.EncoderConfig{SampleRate: 48000, Channels: ch, Bitrate: bitrate})
+	enc, err := newEncoder(opus.EncoderConfig{SampleRate: 48000, Channels: ch, Bitrate: bitrate, Complexity: opusComplexity})
 	if err != nil {
 		return err
 	}
+	complexity := complexitySwitch{enc: enc, name: o.name, current: opusComplexity}
 
 	// One packet is packetSamples per channel of interleaved PCM, so the
 	// accumulator fills to packetSamples*ch before each Encode. A packet lasts
@@ -360,7 +367,8 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 		if !ok {
 			continue
 		}
-		if s != session {
+		newSession := s != session
+		if newSession {
 			enc.Reset()
 			acc = acc[:0]
 			session = s
@@ -371,6 +379,9 @@ func (o *opusStage) Run(src audio.Source, gate Gate, emit func(Frame) error) err
 			// the last frame it produced.
 			acc = acc[:0]
 		}
+		// Reset keeps the encoder's complexity, so the switch has to know about a
+		// new session.
+		complexity.follow(time.Since(captured), newSession)
 		nextPos = period.Pos + uint64(len(period.Buf)/2/ch)
 		// Fill the accumulator up to the rest of the current frame per pass, so the
 		// per-sample loop carries no frame-boundary branch.

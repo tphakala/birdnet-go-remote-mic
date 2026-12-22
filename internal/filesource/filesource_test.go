@@ -324,6 +324,26 @@ func TestReadPacesToWallClock(t *testing.T) {
 	})
 }
 
+// TestStampKeepsMonotonicReading pins that a period's stamp keeps its monotonic
+// reading (see audio.Period.Captured). Not in a synctest bubble, whose times
+// have none.
+func TestStampKeepsMonotonicReading(t *testing.T) {
+	t.Parallel()
+	var rec recorder
+	s, err := Open(cfgFor(writeFile(t, t.TempDir(), "a.flac", flacBytes(t, testRate, 2, 16, ramp(testRate, 2))), &rec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeQuiet(s)
+	p, err := s.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.Captured.String(), " m=") {
+		t.Errorf("got stamp %v with no monotonic reading, want one", p.Captured)
+	}
+}
+
 func TestReadCatchUpPolicy(t *testing.T) {
 	t.Parallel()
 	path := writeFile(t, t.TempDir(), "a.flac", flacBytes(t, testRate, 2, 16, ramp(testRate, 2)))

@@ -155,9 +155,12 @@ func (sr *streamRuntime) noteDropped(dev string, n int) {
 	}
 	drops := sr.clientDropped.Add(uint64(n))
 	if dropLogDue(drops, uint64(n)) {
-		log.Printf("%s (%s): dropping frames because a client's queue is full: the client or its network is too slow, or this host is too busy (total drops: %d)", dev, sr.stream.Path, drops)
+		log.Printf("%s: dropping frames because a client's queue is full: the client or its network is too slow, or this host is too busy (total drops: %d)", streamLabel(dev, sr.stream.Path), drops)
 	}
 }
+
+// streamLabel names a stream in a log line: its device and its path.
+func streamLabel(dev, path string) string { return dev + " (" + path + ")" }
 
 // dropLogDue reports whether adding n drops to reach total crossed a logging
 // step: one log line at the first drop and then one per 50 more, however the
@@ -367,7 +370,7 @@ func buildRuntime(dev *config.Device, base audio.Source, format string, hub *lev
 	for i := range dev.Streams {
 		s := dev.Streams[i]
 		selCount := len(s.Channels)
-		stage, payloadType := buildStage(&s)
+		stage, payloadType := buildStage(dev.Name, &s)
 		sdpBytes, serr := sdp.WriteSession(pipeline.SDPSpec(&s, dev.Name, rate, selCount))
 		if serr != nil {
 			_ = base.Close()
@@ -1203,23 +1206,24 @@ func instanceLabel(name, suffix string) string {
 	return announce.CutName(head+suffix, announce.NameBudget)
 }
 
-// fanoutStreams describes each stream's fan-out consumer: the stream's stage
-// drop counter and its feed's play session, so the fan-out sends an idle stream
-// nothing instead of copied audio and tags each period it sends with the
-// session it was sent for.
+// fanoutStreams describes each stream's fan-out consumer: the stream's path,
+// its stage drop counter and its feed's play session, so the fan-out names the
+// stream when it logs drops, sends an idle stream nothing instead of copied
+// audio and tags each period it sends with the session it was sent for.
 func fanoutStreams(streams []*streamRuntime) []audio.FanoutStream {
 	out := make([]audio.FanoutStream, len(streams))
 	for i, sr := range streams {
-		out[i] = audio.FanoutStream{Dropped: &sr.stageDropped, Gate: sr.frames.Session}
+		out[i] = audio.FanoutStream{Path: sr.stream.Path, Dropped: &sr.stageDropped, Gate: sr.frames.Session}
 	}
 	return out
 }
 
 // buildStage builds one stream's pipeline stage and its RTP payload type. The
-// stage takes the stream's channel count from its selecting source.
-func buildStage(s *config.Stream) (stage pipeline.Stage, payloadType int) {
+// stage takes the stream's channel count from its selecting source. dev names
+// the device in the stage's log lines.
+func buildStage(dev string, s *config.Stream) (stage pipeline.Stage, payloadType int) {
 	if s.Mode == config.ModeOpus {
-		return pipeline.NewOpus(s.Opus), pipeline.PayloadType(s.Mode)
+		return pipeline.NewOpus(s.Opus, streamLabel(dev, s.Path)), pipeline.PayloadType(s.Mode)
 	}
 	return pipeline.NewPCM(), pipeline.PayloadType(s.Mode)
 }
