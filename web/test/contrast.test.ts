@@ -220,6 +220,7 @@ const PAIRS: Pair[] = [
   { what: "warn badge label", fg: "--signal-warn-text", bg: ["--bg-surface", "--signal-warn-bg"], min: AA },
   { what: "warn label on the app ground", fg: "--signal-warn-text", bg: ["--bg-app"], min: AA },
   { what: "crit badge label", fg: "--signal-crit-text", bg: ["--bg-surface", "--signal-crit-bg"], min: AA },
+  { what: "text in an invalid field (a rejected rate or path)", fg: "--text-primary", bg: ["--bg-surface", "--signal-crit-bg"], min: AA },
   { what: "crit label on a raised card", fg: "--signal-crit-text", bg: ["--bg-surface-raised", "--signal-crit-bg"], min: AA },
 
   // Accent used as text on its own tint: the highlighted tech tag, and a hovered

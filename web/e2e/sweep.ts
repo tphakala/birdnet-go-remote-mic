@@ -255,14 +255,20 @@ function auditContrast(opts: { scope: string | null; smallTokens: string[]; aa: 
   // order (bottom first): the background colour, then each background image
   // from the last listed (bottom) to the first (top). A gradient whose stops are
   // all equal is a solid layer; any other gradient contributes each stop as a
-  // candidate, and the audit keeps the worst.
+  // candidate, and the audit keeps the worst. A gradient drawn once at a size in
+  // px is an icon beside the text (a select's arrow), not a ground under it.
   let imageBackgrounds = 0;
   function paintLayers(cs: CSSStyleDeclaration): RGBA[][] {
     const out: RGBA[][] = [];
     const bg = parse(cs.backgroundColor);
     if (bg && bg.a > 0) out.push([bg]);
-    for (const layer of layers(cs.backgroundImage).reverse()) {
+    const sizes = layers(cs.backgroundSize);
+    const repeats = layers(cs.backgroundRepeat);
+    for (const [i, layer] of [...layers(cs.backgroundImage).entries()].reverse()) {
+      // A list shorter than the images repeats from its start.
+      const icon = repeats[i % repeats.length] === "no-repeat" && /^[\d.]+px [\d.]+px$/.test(sizes[i % sizes.length] ?? "");
       if (layer.includes("gradient(")) {
+        if (icon) continue;
         const stops = (layer.match(/rgba?\([^)]*\)|color\(srgb[^)]*\)/g) ?? [])
           .map(parse)
           .filter((c): c is RGBA => c !== null);

@@ -1193,10 +1193,24 @@ textarea.field-input {
   line-height: 1.5;
 }
 
-/* A select keeps the browser's own arrow, which takes the text color, so it
-   follows the theme and forced colors. */
+/* A select draws its own arrow, a triangle in the text color: with the
+   browser's arrow, Safari before 27 also keeps its own height and padding. The
+   states of a .field-input set only background-color, since the background
+   shorthand would erase the arrow. */
 select.field-input {
+  appearance: none;
+  padding-inline-end: 32px;
+  background-image: conic-gradient(from -45deg at bottom, currentColor 90deg, transparent 0);
+  background-position: right 12px center;
+  background-size: 12px 6px;
+  background-repeat: no-repeat;
   cursor: pointer;
+}
+/* Forced colors drop the gradient, so there the browser draws the arrow. */
+@media (forced-colors: active) {
+  select.field-input {
+    appearance: auto;
+  }
 }
 /* The browser draws the open list, and paints it on the select's background,
    where the translucent tint of an invalid field leaves light text on pink. */
@@ -1212,7 +1226,7 @@ select.field-input option {
 
 .field-input:disabled,
 .is-loading .field-input {
-  background: var(--bg-surface-raised);
+  background-color: var(--bg-surface-raised);
   color: var(--text-muted);
   cursor: not-allowed;
 }
@@ -1222,7 +1236,7 @@ select.field-input option {
    selectable. Give it a muted fill so it does not look editable, but keep the
    text colour and the text cursor so the value stays readable and selectable. */
 .field-input[readonly] {
-  background: var(--bg-surface-raised);
+  background-color: var(--bg-surface-raised);
 }
 
 .field-hint {
@@ -1239,7 +1253,7 @@ select.field-input option {
 
 .form-field.invalid .field-input {
   border-color: var(--signal-crit);
-  background: var(--signal-crit-bg);
+  background-color: var(--signal-crit-bg);
 }
 
 .form-field.invalid .field-error {
