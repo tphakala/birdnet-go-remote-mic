@@ -22,9 +22,10 @@ import (
 // burst could pass its deadline with none finished.
 //
 // The listener is for an http.Server, which calls HandshakeContext once before
-// it reads or writes. timeout bounds a handshake, queueing included; it must be
-// positive and match the server's handshake timeout, because the deadline
-// net/http sets on the connection does not wake a queued handshake.
+// it reads or writes. timeout ends a wait for a slot, counted from the
+// start of the handshake, because the deadline net/http sets on the connection
+// does not wake a queued handshake. timeout must be positive and match the
+// server's handshake timeout.
 func NewTLSListener(inner net.Listener, config *tls.Config, timeout time.Duration) net.Listener {
 	return newTLSListener(inner, config, timeout, runtime.GOMAXPROCS(0))
 }
