@@ -284,6 +284,11 @@ func (g geomSource) Negotiated() (rate, channels int) { return g.rate, g.channel
 func (g geomSource) Read() (audio.Period, error)      { return audio.Period{}, io.EOF }
 func (g geomSource) Close() error                     { return nil }
 
+// overrunSource is a geomSource that counted overruns, as a file source does.
+type overrunSource struct{ geomSource }
+
+func (overrunSource) Overruns() uint64 { return 7 }
+
 // TestBuildRuntimeSizesQueuesFromGrantedRing pins that the fan-out queue holds
 // the ring the driver granted plus its slack, and each stream's subscriber
 // queue the frames its stage makes from a full fan-out queue: a capture that
@@ -382,7 +387,7 @@ func TestOpenRuntimeOpensFileSourceOnce(t *testing.T) {
 		if openErr != nil {
 			return nil, openErr
 		}
-		return geomSource{rate: cfg.Rate, channels: 3}, nil
+		return overrunSource{geomSource{rate: cfg.Rate, channels: 3}}, nil
 	}
 	defer func() { openFileSource = prev }()
 
@@ -398,6 +403,9 @@ func TestOpenRuntimeOpensFileSourceOnce(t *testing.T) {
 	_ = rt.fanout.Close()
 	if rt.format != "s16" || rt.rate != 48000 || rt.channels != 3 {
 		t.Errorf("runtime = %s %d Hz %d ch, want s16 48000 Hz 3 ch", rt.format, rt.rate, rt.channels)
+	}
+	if got := rt.overruns(); got != 7 {
+		t.Errorf("runtime reports %d overruns, want the source's 7", got)
 	}
 	want := filesource.Config{Path: "/srv/audio", Rate: 48000, MinChannels: 3, MaxChannels: config.MaxChannels}
 	if len(cfgs) != 1 || cfgs[0].Path != want.Path || cfgs[0].Rate != want.Rate ||

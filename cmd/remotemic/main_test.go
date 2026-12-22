@@ -20,10 +20,12 @@ import (
 // t.TempDir(). Tests of that note stub sandboxHiddenDir themselves.
 func TestMain(m *testing.M) {
 	// A runner that systemd starts (a CI runner service) passes INVOCATION_ID
-	// down, which makes serve behave as a unit's start; a set
-	// REMOTEMIC_CONFIG would override every resolution. Tests set either
-	// themselves when they need it.
+	// down, which makes serve behave as a unit's start, and a test binary it
+	// starts directly matches SYSTEMD_EXEC_PID, which keeps serve --check from
+	// opening file sources; a set REMOTEMIC_CONFIG would override every
+	// resolution. Tests set them themselves when they need them.
 	_ = os.Unsetenv("INVOCATION_ID")
+	_ = os.Unsetenv("SYSTEMD_EXEC_PID")
 	_ = os.Unsetenv(configEnv)
 	installedConfig = func() (string, string, error) { return "", "", nil }
 	installedSpec = func() (service.ServiceSpec, error) { return service.ServiceSpec{}, nil }

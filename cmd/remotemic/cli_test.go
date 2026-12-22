@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -489,10 +490,42 @@ func TestReportCheckFileHiddenPath(t *testing.T) {
 	})
 }
 
+// TestReportCheckUnderSystemd pins that serve --check opens no file source when
+// systemd runs it as a unit's command (the installed unit's ExecStartPre), as a
+// mount that hangs could then keep the process, and so the service start, from
+// ending; the hidden-path note stays. A check run from a shell that inherited
+// systemd's variables still opens the source.
+func TestReportCheckUnderSystemd(t *testing.T) {
+	opens := 0
+	swapOpenFileSource(t, func(cfg filesource.Config) (audio.Source, error) {
+		opens++
+		return geomSource{rate: cfg.Rate, channels: 1}, nil
+	})
+	t.Setenv("INVOCATION_ID", "0123456789abcdef")
+	for _, tc := range []struct {
+		name       string
+		pid, opens int
+		want       string
+	}{
+		{"unit command", os.Getpid(), 0, "file source, not opened when systemd runs this check; under /home " + wantHiddenNote},
+		{"shell under a unit", os.Getppid(), 1, "file source, 48000 Hz, 1 ch; under /home " + wantHiddenNote},
+	} {
+		t.Setenv("SYSTEMD_EXEC_PID", strconv.Itoa(tc.pid))
+		opens = 0
+		var out bytes.Buffer
+		if err := reportCheck(fileCheckCfg("file:/home/pi/audio"), &out); err != nil {
+			t.Fatal(err)
+		}
+		if l := checkLine(out.String(), "dev0"); opens != tc.opens || !strings.Contains(l, tc.want) {
+			t.Errorf("%s: %d opens, line %q; want %d opens and %q", tc.name, opens, l, tc.opens, tc.want)
+		}
+	}
+}
+
 // TestReportCheckFileSource pins serve --check for file devices: the source is
 // opened as the appliance would open it, never resolved as ALSA hardware, never
 // probed when every device is virtual, and bounded so a hung mount cannot hold
-// the ExecStartPre of a service start.
+// the report.
 func TestReportCheckFileSource(t *testing.T) {
 	fileCfg := fileCheckCfg
 	probeCalls := 0
