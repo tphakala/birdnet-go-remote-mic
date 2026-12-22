@@ -283,8 +283,8 @@ started from a login session, over ssh or on a desktop, compete with all system
 services together as one group. While it is set, neither `Nice=` nor the idle
 policy ranks one system service against another; use `CPUWeight=` for that too.
 
-An install made by an earlier release gets it by re-running `service install`
-and restarting the service, or with a drop-in of its own, such as
+An install made by an earlier release gets it by updating, re-running `service
+install` and restarting the service, or with a drop-in of its own, such as
 `/etc/systemd/system/remote-mic.service.d/cpu.conf`:
 
 ```ini
