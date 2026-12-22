@@ -973,7 +973,7 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 				return fmt.Errorf("rtsp server: %w", serr)
 			}
 			// A nil error means ListenAndServe returned only because ctx was
-			// cancelled (its Accept loop returns nil solely on a cancelled listener),
+			// cancelled (its Accept loop returns nil solely on a cancelled ctx),
 			// so this is a shutdown that raced ahead of the ctx.Done case above.
 			shutdown()
 			return nil

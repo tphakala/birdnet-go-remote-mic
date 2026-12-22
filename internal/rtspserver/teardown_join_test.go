@@ -49,6 +49,8 @@ type disconnectStamp struct {
 
 func (d *disconnectStamp) ClientConnected(string, string) {}
 
+func (d *disconnectStamp) AcceptFailed(error) {}
+
 func (d *disconnectStamp) ClientDisconnected(string, string, DisconnectReason) {
 	d.closedBefore.Store(d.feed.closed.Load())
 	d.at.Store(time.Now().UnixNano())

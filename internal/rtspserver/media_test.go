@@ -53,17 +53,7 @@ func serveWith(t *testing.T, cfg Config, tr *Track) string {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(func() { cancel(); _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go srv.serveConn(ctx, conn)
-		}
-	}()
+	go func() { _ = srv.serve(t.Context(), ln) }()
 	return ln.Addr().String()
 }
 

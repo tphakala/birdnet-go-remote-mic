@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -503,4 +504,43 @@ func TestFlapIDOf(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStreamEventsAcceptFailure pins that a streak of failed accepts raises one
+// warning, that a sweep clears it only once acceptQuiet has passed since the last
+// failure, with no client needed, and that the next streak raises it again.
+func TestStreamEventsAcceptFailure(t *testing.T) {
+	pub := &recordedPub{}
+	now := time.Unix(0, 0)
+	se := newStreamEvents(pub, func() time.Time { return now })
+	errAccept := errors.New("accept: too many open files")
+	check := func(when string, want ...string) {
+		t.Helper()
+		got := make([]string, 0, len(pub.notes))
+		for _, n := range pub.notes {
+			if n.key != acceptFailingKey {
+				t.Errorf("%s: got key %q, want %q", when, n.key, acceptFailingKey)
+			}
+			got = append(got, n.op)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: got %v, want %v", when, got, want)
+		}
+	}
+
+	for range 4 {
+		se.AcceptFailed(errAccept)
+		now = now.Add(acceptQuiet - time.Second)
+		se.sweep(now)
+	}
+	check("failures less than acceptQuiet apart", opOnset)
+	if msg := pub.notes[0].n.Message; !strings.Contains(msg, errAccept.Error()) {
+		t.Errorf("onset message = %q, want it to name the cause %q", msg, errAccept)
+	}
+	now = now.Add(time.Second)
+	se.sweep(now)
+	se.sweep(now.Add(flapSweepInterval))
+	check("acceptQuiet after the last failure", opOnset, opClear)
+	se.AcceptFailed(errAccept)
+	check("the next streak", opOnset, opClear, opOnset)
 }

@@ -2,7 +2,6 @@ package rtspserver
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net"
 	"strings"
@@ -38,16 +37,7 @@ func startServer(t *testing.T, cfg Config, tracks ...*Track) (string, *Server) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go srv.serveConn(context.Background(), conn)
-		}
-	}()
+	go func() { _ = srv.serve(t.Context(), ln) }()
 	return ln.Addr().String(), srv
 }
 
@@ -335,9 +325,10 @@ func TestRemovedTrack404(t *testing.T) {
 // recordingListener captures the Listener callbacks the server makes, safe for
 // the read goroutine to write and the test goroutine to read.
 type recordingListener struct {
-	mu    sync.Mutex
-	conns []connEvent
-	disc  []discEvent
+	mu             sync.Mutex
+	conns          []connEvent
+	disc           []discEvent
+	acceptFailures int
 }
 
 type connEvent struct {
@@ -361,6 +352,12 @@ func (r *recordingListener) ClientDisconnected(path, remote string, reason Disco
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.disc = append(r.disc, discEvent{path: path, remote: remote, reason: reason})
+}
+
+func (r *recordingListener) AcceptFailed(error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.acceptFailures++
 }
 
 func (r *recordingListener) connectCount() int {
