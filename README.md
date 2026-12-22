@@ -280,8 +280,8 @@ CPU is busy the appliance gets its share before the other system services,
 which keeps the encoder running on a single core board. An idle CPU is shared
 as before. The weight ranks system services against each other only: programs
 started from a login session, over ssh or on a desktop, compete with all system
-services together as one group. While it is set, `Nice=` no longer ranks one
-system service against another; use `CPUWeight=` for that too.
+services together as one group. While it is set, neither `Nice=` nor the idle
+policy ranks one system service against another; use `CPUWeight=` for that too.
 
 An install made by an earlier release gets it by re-running `service install`
 and restarting the service, or with a drop-in of its own, such as
