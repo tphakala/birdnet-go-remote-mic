@@ -55,6 +55,7 @@ class App {
     // stream; the store re-syncs the snapshot on every (re)connect.
     const notifications = new NotificationStore();
     new NotificationCenter(notifications);
+    store.on("config", (cfg) => notifications.historyConfigured(cfg.notifications?.history ?? false));
     this.initViews(notifications);
 
     router.init();

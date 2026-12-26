@@ -41,8 +41,9 @@ test("parseThreshold accepts whole numbers (including negative), rejects blank a
 test("buildNotificationsPatch nests parsed integers under audio and host with the enabled flag", () => {
   const values: Record<string, string> = {};
   for (const f of NOTIFY_FIELDS) values[f.key] = String(f.min);
-  const patch = buildNotificationsPatch(false, values);
+  const patch = buildNotificationsPatch(false, true, values);
   assert.equal(patch.enabled, false);
+  assert.equal(patch.history, true);
   assert.ok(patch.audio && patch.host);
   // Spot-check one field per group and confirm the value is a number, not a string.
   assert.equal(patch.audio?.quietDbfs, -99);
@@ -55,10 +56,16 @@ test("buildNotificationsPatch nests parsed integers under audio and host with th
 
 test("buildNotificationsPatch omits a field whose box does not parse and drops an empty group", () => {
   const values: Record<string, string> = { cpuPercent: "95" };
-  const patch = buildNotificationsPatch(true, values);
+  const patch = buildNotificationsPatch(true, null, values);
   assert.equal(patch.enabled, true);
   assert.equal(patch.audio, undefined, "no audio field parsed, so the sub-object is dropped");
   assert.deepEqual(patch.host, { cpuPercent: 95 });
+});
+
+test("buildNotificationsPatch sends history only when it changed, since a false deletes the saved events", () => {
+  assert.equal("history" in buildNotificationsPatch(true, null, {}), false);
+  assert.equal(buildNotificationsPatch(true, false, {}).history, false);
+  assert.equal(buildNotificationsPatch(true, true, {}).history, true);
 });
 
 test("unparsedThresholds flags blank and non-integer boxes, in display order, and is empty when all parse", () => {

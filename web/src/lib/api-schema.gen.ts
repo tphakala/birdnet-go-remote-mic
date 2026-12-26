@@ -176,7 +176,7 @@ export interface paths {
         };
         /**
          * List notifications
-         * @description The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. A full snapshot runs to about 165 KB of JSON, so the response is gzip-compressed when the request's Accept-Encoding allows it.
+         * @description The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. While the notifications.history setting is on, saved entries of earlier runs come separately in previousNotifications. A full snapshot runs to about 165 KB of JSON (270 KB with a full saved history), so the response is gzip-compressed when the request's Accept-Encoding allows it.
          */
         get: operations["listNotifications"];
         put?: never;
@@ -781,6 +781,45 @@ export interface components {
             /** @description One-sentence detail naming the specific device, path or value. */
             message: string;
         };
+        /** @description A saved entry of an earlier run, read-only. It carries no message or key: those can quote client addresses, file paths and error text, so they are never saved. An onset with no later clear says nothing about whether the condition is active now. */
+        PreviousNotification: {
+            /**
+             * Format: int64
+             * @description The entry's id in its own run. Ids restart at 1 each run, so only bootId and id together identify an entry.
+             * @example 42
+             */
+            id: number;
+            /**
+             * @description Identity of the earlier run; never the snapshot's bootId.
+             * @example 9c1d7e204ab86f35
+             */
+            bootId: string;
+            /**
+             * Format: date-time
+             * @description The appliance's wall-clock time when the entry was published. It is wrong for an entry published before an appliance without a real-time clock synced its time; uptimeMs still gives the true time between entries of the same run.
+             * @example 2026-09-11T23:41:00Z
+             */
+            time: string;
+            /**
+             * Format: int64
+             * @description Milliseconds since that run's notification center started. It compares only with entries of the same bootId, never with the snapshot's uptimeMs.
+             * @example 93500
+             */
+            uptimeMs: number;
+            severity: components["schemas"]["NotificationSeverity"];
+            category: components["schemas"]["NotificationCategory"];
+            kind: components["schemas"]["NotificationKind"];
+            /**
+             * @description Short noun label, cut to 128 characters.
+             * @example Device failed
+             */
+            title: string;
+            /**
+             * @description The subject (device name, RTSP path or subsystem), cut to 128 characters. It never carries a client's address.
+             * @example garden
+             */
+            source?: string;
+        };
         /** @description The full current notification state a client bootstraps and re-syncs from. */
         NotificationSnapshot: {
             /**
@@ -813,6 +852,8 @@ export interface components {
             nextId: number;
             /** @description History and active conditions, ascending by id. */
             notifications: components["schemas"]["Notification"][];
+            /** @description Saved entries of earlier runs, at most 500 in all. Present only while the notifications.history setting is on and the saved entries could be read, and empty when nothing was saved. A run of under five minutes that repeats an earlier one may be left out. Each run's entries are together and ascending by id, and runs are in the order they were saved, oldest first; do not sort by time, which can step between runs. These entries are never streamed on /events and do not count toward capacity or nextId. */
+            previousNotifications?: components["schemas"]["PreviousNotification"][];
         };
         /** @description The appliance configuration (defaults applied). */
         Config: {
@@ -885,6 +926,8 @@ export interface components {
         NotificationSettings: {
             /** @description Whether the condition monitors run; defaults to true when absent. Disabling them stops the audio-signal and host-health conditions but leaves device-failure, client and config events publishing. */
             enabled?: boolean;
+            /** @description Whether the event history is saved to the appliance's disk so it survives a restart; defaults to false when absent, and does not depend on enabled. Device names and stream paths are saved; client addresses and messages are not. Turning it on saves what happens from then on; setting it to false deletes what was saved. */
+            history?: boolean;
             audio?: components["schemas"]["AudioAlertSettings"];
             host?: components["schemas"]["HostAlertSettings"];
         };

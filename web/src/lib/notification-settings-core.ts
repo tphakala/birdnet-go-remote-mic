@@ -85,12 +85,16 @@ export function parseThreshold(raw: string): number | null {
 }
 
 // buildNotificationsPatch assembles the block the PATCH sends from the enabled
-// flag and the raw string value of every field, keyed by NotifyFieldSpec.key. A
-// field that does not parse is omitted so a transiently cleared box leaves that
-// threshold unchanged rather than sending garbage; every field is normally
-// present because the card is populated from the materialized GET /config.
+// flag, the history flag and the raw string value of every field, keyed by
+// NotifyFieldSpec.key. history is null when the operator did not change it and
+// is then left out: an explicit false deletes the saved events, so saving a
+// threshold must not send one. A field that does not parse is omitted so a transiently
+// cleared box leaves that threshold unchanged rather than sending garbage; every
+// field is normally present because the card is populated from the materialized
+// GET /config.
 export function buildNotificationsPatch(
   enabled: boolean,
+  history: boolean | null,
   values: Record<string, string>,
 ): NotificationSettings {
   const audio: Record<string, number> = {};
@@ -101,6 +105,7 @@ export function buildNotificationsPatch(
     (spec.group === "audio" ? audio : host)[spec.key] = parsed;
   }
   const patch: NotificationSettings = { enabled };
+  if (history !== null) patch.history = history;
   if (Object.keys(audio).length > 0) patch.audio = audio as AudioAlertSettings;
   if (Object.keys(host).length > 0) patch.host = host as HostAlertSettings;
   return patch;

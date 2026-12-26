@@ -23,6 +23,7 @@ import {
   isNotification,
   isSnapshot,
   markAllRead,
+  previousEntries,
   pruneToRing,
   requestMidpoint,
   resyncDelay,
@@ -30,7 +31,7 @@ import {
   unreadCount,
   uptimeToMs,
 } from "../src/lib/notifications-core.ts";
-import { notif, snap } from "./fixtures.ts";
+import { notif, saved, snap } from "./fixtures.ts";
 
 // A fixed browser clock reading, so anchor arithmetic is exact.
 const NOW = Date.parse("2026-09-12T14:00:05Z");
@@ -645,4 +646,56 @@ test("LoadTracker: a load merely started later does not block an earlier one", (
   const first = t.begin();
   t.begin(); // still in flight
   assert.equal(t.canApply(first), true);
+});
+
+test("saved history is kept apart from the live state", () => {
+  const s = initialState();
+  const old = saved({ id: 1, severity: "error", kind: "onset", title: "Device failed" });
+  applySnapshot(s, snap({ notifications: [notif({ id: 1, title: "Appliance started" })], previousNotifications: [old] }), NOW);
+  assert.deepEqual(s.previous, [old]);
+  // The colliding id 1 is still this boot's entry, and the old onset neither
+  // counts as unread nor reads as active.
+  assert.equal(s.items.size, 1);
+  assert.equal(s.items.get(1)?.title, "Appliance started");
+  assert.equal(s.nextId, 2);
+  assert.equal(unreadCount(s), 1);
+  assert.deepEqual(activeConditions(s), []);
+  markAllRead(s);
+  clearAll(s);
+  assert.deepEqual(s.previous, [old]);
+  assert.equal(serialize(s).includes("boot-old"), false);
+});
+
+test("a live entry matching a saved id is new, not a duplicate", () => {
+  const s = initialState();
+  applySnapshot(s, snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }), NOW);
+  const r = applyLive(s, notif({ id: 1, severity: "error" }), NOW);
+  assert.equal(r.gap, false);
+  assert.equal(r.isNewError, true);
+});
+
+test("a snapshot without history reads as none on offer, an empty one as none saved yet", () => {
+  const s = initialState();
+  assert.equal(s.previous, null);
+  applySnapshot(s, snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }), NOW);
+  applySnapshot(s, snap({ notifications: [], previousNotifications: [] }), NOW);
+  assert.deepEqual(s.previous, []);
+  // Turned off: what an earlier snapshot listed goes.
+  applySnapshot(s, snap({ notifications: [] }), NOW);
+  assert.equal(s.previous, null);
+});
+
+test("previousEntries skips malformed, repeated and current-boot entries, keeping the order", () => {
+  const a2 = saved({ id: 2, bootId: "boot-1" });
+  const b1 = saved({ id: 1, bootId: "boot-2" });
+  assert.deepEqual(previousEntries([a2, null, { id: 3 }, a2, notif({ id: 9 }), b1], "boot-a"), [a2, b1]);
+  assert.equal(previousEntries(undefined, "boot-a"), null);
+  assert.equal(previousEntries(null, "boot-a"), null);
+  assert.equal(previousEntries("none", "boot-a"), null);
+});
+
+test("malformed saved history does not reject the snapshot", () => {
+  const good = snap({ notifications: [notif({ id: 1 })] });
+  assert.equal(isSnapshot({ ...good, previousNotifications: "garbage" }), true);
+  assert.equal(isSnapshot({ ...good, previousNotifications: [{ id: 1 }] }), true);
 });

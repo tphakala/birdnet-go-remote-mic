@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 
+	"github.com/tphakala/birdnet-go-remote-mic/internal/history"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtapi"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/notify"
 )
@@ -37,6 +38,19 @@ func WithNotifications(src Snapshotter) Option {
 	}
 }
 
+// HistorySource supplies the saved entries of earlier runs, with ok false while
+// saving is off or they have not been read. *history.Store implements it. Its method is called from handler goroutines
+// and must be safe for concurrent use.
+type HistorySource interface {
+	Previous() (entries []history.Entry, ok bool)
+}
+
+// WithHistory adds src's entries to GET /notifications while saving is on. Omit
+// this option to leave the field out; never pass a typed nil.
+func WithHistory(src HistorySource) Option {
+	return func(s *Server) { s.history = src }
+}
+
 // WithNotifier mounts p as the sink the management-side emitters publish to: a
 // config reload failure, a restart-required condition, an auth change on PATCH
 // /config, and a restart request. Omit this option to leave those emissions off,
@@ -56,7 +70,37 @@ func (s *Server) ListNotifications(_ context.Context, _ mgmtapi.ListNotification
 		}, nil
 	}
 	snap := s.notifications.Snapshot()
-	return mgmtapi.ListNotifications200JSONResponse(notificationSnapshotToWire(&snap)), nil
+	out := notificationSnapshotToWire(&snap)
+	if s.history != nil {
+		if entries, ok := s.history.Previous(); ok {
+			out.PreviousNotifications = new(previousToWire(entries))
+		}
+	}
+	return mgmtapi.ListNotifications200JSONResponse(out), nil
+}
+
+// previousToWire maps the entries of earlier runs, in their order. The result
+// is never nil, so history that is on but empty reads as an empty array.
+func previousToWire(entries []history.Entry) []mgmtapi.PreviousNotification {
+	out := make([]mgmtapi.PreviousNotification, 0, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		p := mgmtapi.PreviousNotification{
+			Id:       int64(e.ID),
+			BootId:   e.BootID,
+			Time:     e.Time,
+			UptimeMs: e.UptimeMs,
+			Severity: mgmtapi.NotificationSeverity(e.Severity),
+			Category: mgmtapi.NotificationCategory(e.Category),
+			Kind:     mgmtapi.NotificationKind(e.Kind),
+			Title:    e.Title,
+		}
+		if e.Source != "" {
+			p.Source = new(e.Source)
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // notificationSnapshotToWire maps a notify.Snapshot to the generated wire type.

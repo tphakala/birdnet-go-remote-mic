@@ -103,7 +103,21 @@ not break.
   evaluating it. A device is never dropped from the event.
 - `notify`: in-memory notification center (bounded ring plus active
   conditions), RAM-only by design. Leaf package; emitters depend on
-  `Publisher`, and a nil `*Center` is a no-op.
+  `Publisher`, and a nil `*Center` is a no-op. A stream entry whose `Source`
+  names a client's address puts the subject alone in `Subject`.
+- `history`: opt-in copy of the center's entries in `<state dir>/events.jsonl`
+  (`notifications.history`), a `monitor.Monitors` member that watches the
+  center from outside. Its goroutine does all file access after `New`, writes
+  at most every 5 minutes and only after a change, and never writes over a
+  file it could not read. Runs that end before their first timed save get a
+  small quota (`shortRun`), so a restart loop adds at most 100 entries and
+  soon stops writing. The file holds up to 500 entries, subject to 256 KiB as
+  well, so those can displace more than 100 older ones when that limit comes
+  first. `Entry` is the allowlist of what reaches the disk:
+  never a message, a key or a client address. Entries of earlier runs go only
+  to `previousNotifications`, never into the ring, the active conditions or
+  SSE. `Close` runs after everything that publishes and before the run lock is
+  released.
 - `monitor`: condition monitors (audio signal, host health) and the
   `Settings`/`SettingsFrom`/`Monitors.Apply` seam fed on every reload.
 - `reload`: pure, platform-neutral planning of live reconciliation to a new

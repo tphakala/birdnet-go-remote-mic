@@ -253,3 +253,39 @@ func TestPostSystemRestartEmitsRestartRequested(t *testing.T) {
 		t.Error("a restart request must publish a restart-requested event")
 	}
 }
+
+// TestPatchConfigHistory pins that notifications.history reads as a definite
+// boolean, is saved as given (an explicit false is what deletes the file, so it
+// must not collapse to absent), and is left alone by a patch without it.
+func TestPatchConfigHistory(t *testing.T) {
+	store, _ := tokenStore(t, "")
+	s := New(&fakeProvider{}, WithConfigStore(store))
+	patch := func(n *mgmtapi.NotificationSettings) mgmtapi.PatchConfig200JSONResponse {
+		t.Helper()
+		resp, err := s.PatchConfig(t.Context(), mgmtapi.PatchConfigRequestObject{Body: &mgmtapi.ConfigPatch{Notifications: n}})
+		if err != nil {
+			t.Fatalf("PatchConfig: %v", err)
+		}
+		ok, is := resp.(mgmtapi.PatchConfig200JSONResponse)
+		if !is {
+			t.Fatalf("PatchConfig returned %T, want 200", resp)
+		}
+		return ok
+	}
+	unrelated := &mgmtapi.NotificationSettings{Enabled: new(true)}
+	if got := patch(unrelated).Config.Notifications.History; got == nil || *got {
+		t.Errorf("history = %v by default, want false", got)
+	}
+	if cfg := store.Config(); cfg.Notifications.History != nil {
+		t.Error("an unrelated patch set history")
+	}
+	for _, want := range []bool{true, false} {
+		patch(&mgmtapi.NotificationSettings{History: new(want)})
+		if got := patch(unrelated).Config.Notifications.History; got == nil || *got != want {
+			t.Errorf("history = %v, want %t", got, want)
+		}
+		if cfg := store.Config(); cfg.Notifications.History == nil || *cfg.Notifications.History != want {
+			t.Errorf("stored history = %v, want an explicit %t", cfg.Notifications.History, want)
+		}
+	}
+}

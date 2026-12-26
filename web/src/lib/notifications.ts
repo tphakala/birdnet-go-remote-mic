@@ -83,6 +83,9 @@ export class NotificationStore extends Emitter<{ change: undefined }> {
   // for spotting a browser clock step (see checkClock). Null until an anchor
   // exists, and after a detected step until the re-sync lands.
   private clockRef: ClockReference | null = null;
+  // The appliance's history setting as last seen (see historyConfigured), or
+  // null before the first config read.
+  private historyOn: boolean | null = null;
   // The persisted read state as last written (or read), so a live event that
   // did not change it does not rewrite localStorage.
   private persisted: string;
@@ -120,6 +123,17 @@ export class NotificationStore extends Emitter<{ change: undefined }> {
 
   public getState(): CoreState {
     return this.state;
+  }
+
+  // historyConfigured tells the store whether the appliance is set to save its
+  // events. Only the snapshot carries the saved ones, so a change re-syncs:
+  // turning it off deletes them, and the page must not go on listing them. It
+  // compares with the last setting seen, not with the snapshot, because an
+  // appliance that cannot save would otherwise be asked again on every poll.
+  public historyConfigured(on: boolean): void {
+    const changed = this.historyOn !== null && this.historyOn !== on;
+    this.historyOn = on;
+    if (changed) this.scheduleReload();
   }
 
   // hasLoaded reports whether a snapshot has been applied yet, so a consumer can

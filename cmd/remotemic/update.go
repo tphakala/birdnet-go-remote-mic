@@ -25,15 +25,20 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/update"
 )
 
-// updateDirFor is the update staging directory: DirName inside the directory
-// holding the management certificate, which a service install points at its
-// state directory (--cert-dir), the directory the root updater watches.
-func updateDirFor(cfg *config.Config, cfgPath string) string {
-	dir := cfg.Management.CertDir
-	if dir == "" {
-		dir = filepath.Dir(cfgPath)
+// stateDirFor is where the appliance keeps its own files: the directory holding
+// the management certificate, which a service install points at its state
+// directory (--cert-dir).
+func stateDirFor(cfg *config.Config, cfgPath string) string {
+	if dir := cfg.Management.CertDir; dir != "" {
+		return dir
 	}
-	return filepath.Join(dir, update.DirName)
+	return filepath.Dir(cfgPath)
+}
+
+// updateDirFor is the update staging directory: DirName inside the state
+// directory, the directory the root updater watches.
+func updateDirFor(cfg *config.Config, cfgPath string) string {
+	return filepath.Join(stateDirFor(cfg, cfgPath), update.DirName)
 }
 
 // newUpdateManager wires the release update subsystem: the verifying fetcher,

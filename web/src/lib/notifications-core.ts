@@ -11,7 +11,7 @@
 // the appliance restarts (a new bootId), because ids restart from 1 each boot.
 
 import { LatestGate } from "./latest-core.ts";
-import type { Notification, NotificationSnapshot } from "./types.ts";
+import type { Notification, NotificationSnapshot, PreviousNotification } from "./types.ts";
 
 // CoreState is the full client state. items is keyed by id (the server assigns
 // monotonic per-boot ids starting at 1). readWatermark is the highest id the
@@ -25,6 +25,11 @@ import type { Notification, NotificationSnapshot } from "./types.ts";
 // time, so neither browser/server clock skew nor a server clock step (an
 // RTC-less Pi syncing NTP after boot) misplaces it. Null until the first
 // snapshot or live event arrives.
+//
+// previous is the saved history of earlier boots, or null when the appliance
+// offers none (an older version, or the history is off). It is kept apart from
+// items on purpose: its ids collide with this boot's, and nothing in it may
+// count as unread, raise a toast or read as an active condition.
 export interface CoreState {
   bootId: string | null;
   items: Map<number, Notification>;
@@ -33,6 +38,7 @@ export interface CoreState {
   nextId: number;
   capacity: number;
   anchor: ClockAnchor | null;
+  previous: PreviousNotification[] | null;
 }
 
 // ClockAnchor is one simultaneous reading of the browser clock and the server's
@@ -56,7 +62,31 @@ export function initialState(): CoreState {
     nextId: 0,
     capacity: DEFAULT_CAPACITY,
     anchor: null,
+    previous: null,
   };
+}
+
+// notificationKey identifies an entry across boots, where the id alone does not.
+export function notificationKey(n: Pick<PreviousNotification, "bootId" | "id">): string {
+  return `${n.bootId}:${n.id}`;
+}
+
+// previousEntries reads a snapshot's saved history, in the server's order. It
+// returns null when there is none on offer. A malformed or repeated entry, or
+// one of the current boot, is skipped rather than failing the snapshot: the
+// live state must keep working whatever the saved history holds.
+export function previousEntries(v: unknown, currentBootId: string): PreviousNotification[] | null {
+  if (!Array.isArray(v)) return null;
+  const seen = new Set<string>();
+  const out: PreviousNotification[] = [];
+  for (const n of v as unknown[]) {
+    if (!isEntry(n) || n.bootId === currentBootId) continue;
+    const key = notificationKey(n);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(n);
+  }
+  return out;
 }
 
 // uptimeToMs maps a server uptime onto the browser clock through the anchor. It
@@ -125,6 +155,7 @@ export function applySnapshot(
   // requestMidpoint), which halves the error a one-way latency would add.
   state.anchor = { browserMs: nowMs, uptimeMs: snap.uptimeMs };
   if (Number.isSafeInteger(snap.capacity) && snap.capacity >= 1) state.capacity = snap.capacity;
+  state.previous = previousEntries(snap.previousNotifications, snap.bootId);
 
   // The snapshot is authoritative for every id below snap.nextId: any such id it
   // omits has aged out of the ring or been cleared. This must compare against
@@ -312,16 +343,9 @@ export function deserialize(json: string | null): CoreState {
   return state;
 }
 
-// isNotification validates an untrusted value against the Notification contract.
-// The UI indexes severity (icon and toast), renders title/message/category/
-// source, and keys condition logic on kind, so a frame missing a field or
-// carrying an off-contract severity would render "undefined" or misbehave. A
-// malformed live frame or snapshot entry is rejected rather than folded in.
-// severity is checked against the enum; category and kind stay lenient strings
-// (an unknown kind is simply not treated as a condition, an unknown category is
-// a harmless chip), which tolerates the server adding a value without a client
-// release.
-export function isNotification(v: unknown): v is Notification {
+// isEntry validates the fields a live notification and a saved one share; see
+// isNotification for what is strict and what is lenient.
+function isEntry(v: unknown): v is PreviousNotification {
   if (typeof v !== "object" || v === null) return false;
   const n = v as Record<string, unknown>;
   return (
@@ -340,12 +364,26 @@ export function isNotification(v: unknown): v is Notification {
     typeof n.category === "string" &&
     typeof n.kind === "string" &&
     typeof n.title === "string" &&
-    typeof n.message === "string" &&
-    // key (condition identity, a Map key) and source (rendered) are optional but
-    // must be strings when present, or they would break matching or rendering.
-    (n.key === undefined || typeof n.key === "string") &&
+    // source (rendered) is optional but must be a string when present.
     (n.source === undefined || typeof n.source === "string")
   );
+}
+
+// isNotification validates an untrusted value against the Notification contract.
+// The UI indexes severity (icon and toast), renders title/message/category/
+// source, and keys condition logic on kind, so a frame missing a field or
+// carrying an off-contract severity would render "undefined" or misbehave. A
+// malformed live frame or snapshot entry is rejected rather than folded in.
+// severity is checked against the enum; category and kind stay lenient strings
+// (an unknown kind is simply not treated as a condition, an unknown category is
+// a harmless chip), which tolerates the server adding a value without a client
+// release.
+export function isNotification(v: unknown): v is Notification {
+  if (!isEntry(v)) return false;
+  const n = v as Partial<Notification>;
+  // key (condition identity, a Map key) is optional but must be a string when
+  // present, or it would break matching.
+  return typeof n.message === "string" && (n.key === undefined || typeof n.key === "string");
 }
 
 // isSnapshot rejects a response that is not a notification snapshot (the uptime

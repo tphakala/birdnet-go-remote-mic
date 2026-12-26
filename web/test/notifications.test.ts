@@ -16,7 +16,7 @@ import { resyncDelay } from "../src/lib/notifications-core.ts";
 import type { Notification, NotificationSnapshot } from "../src/lib/types.ts";
 import type { Router } from "../src/lib/router.ts";
 import type { AppStore } from "../src/lib/store.ts";
-import { FakeConnection, FakeStream, FakeTimers, notif, settle, snap, type FakeTimer } from "./fixtures.ts";
+import { FakeConnection, FakeStream, FakeTimers, notif, saved, settle, snap, type FakeTimer } from "./fixtures.ts";
 
 // Compile-time checks, never called: the connection seam takes the app store
 // and the fake, but not an emitter of another event map.
@@ -307,4 +307,30 @@ test("a failed automatic save stays silent; a failed mark-all-read reports once"
   } finally {
     g.localStorage = saved;
   }
+});
+
+test("saved errors of an earlier boot load without marking anything unread", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 4, severity: "error" })] }));
+  h.connect();
+  await settle();
+  const state = h.ns.getState();
+  assert.equal(state.previous?.length, 1);
+  assert.equal(state.items.size, 0);
+  assert.equal(h.changes(), 1);
+  assert.equal(reloads(h).length, 0);
+});
+
+test("a changed history setting re-syncs once, and a repeated one never", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  h.connect();
+  await settle();
+  // The first config read only records the setting; polls repeat it.
+  h.ns.historyConfigured(true);
+  h.ns.historyConfigured(true);
+  assert.equal(reloads(h).length, 0);
+  h.ns.historyConfigured(false);
+  h.ns.historyConfigured(false);
+  assert.equal(reloads(h).length, 1);
 });

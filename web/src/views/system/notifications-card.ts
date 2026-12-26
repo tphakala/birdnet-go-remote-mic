@@ -14,16 +14,21 @@ import { showToast } from "../../components/toast.ts";
 import type { Config } from "../../lib/types.ts";
 
 // NotificationsCard is the Notifications card (#sys-notifications-card): the
-// condition-monitor switch and thresholds, with the save and discard flow.
+// condition-monitor switch and thresholds, and the switch that saves events
+// across restarts, with the save and discard flow.
 export class NotificationsCard {
   private readonly cardEl: HTMLElement | null;
   private readonly actionsEl: HTMLElement | null;
   private readonly enabledEl: HTMLInputElement | null;
+  private readonly historyEl: HTMLInputElement | null;
   private readonly errorEl: HTMLElement | null;
   // Threshold inputs and their .form-field wrappers, keyed by NotifyFieldSpec.key,
   // built once in bind so a config poll only rewrites their values.
   private readonly inputs = new Map<string, HTMLInputElement>();
   private readonly fields = new Map<string, HTMLElement>();
+  // The history setting the form was last filled with, so save sends it only
+  // when the operator changed it.
+  private loadedHistory = false;
   private dirty = false;
   private saving = false;
 
@@ -31,6 +36,7 @@ export class NotificationsCard {
     this.cardEl = root;
     this.actionsEl = part(root, "sys-notify-actions");
     this.enabledEl = part<HTMLInputElement>(root, "sys-notify-enabled");
+    this.historyEl = part<HTMLInputElement>(root, "sys-notify-history");
     this.errorEl = part(root, "sys-notify-error");
     // Laid out from the first paint, and usable once the first config read
     // fills it.
@@ -92,6 +98,7 @@ export class NotificationsCard {
       this.markDirty();
       this.applyEnabledState();
     });
+    this.historyEl?.addEventListener("change", () => this.markDirty());
     part(this.cardEl, "btn-notify-save")?.addEventListener("click", () => void this.save());
     part(this.cardEl, "btn-notify-discard")?.addEventListener("click", () => void this.discard());
   }
@@ -136,6 +143,10 @@ export class NotificationsCard {
     const enabled = n?.enabled ?? true;
     if (this.enabledEl && this.enabledEl.checked !== enabled) {
       this.enabledEl.checked = enabled;
+    }
+    this.loadedHistory = n?.history ?? false;
+    if (this.historyEl && this.historyEl.checked !== this.loadedHistory) {
+      this.historyEl.checked = this.loadedHistory;
     }
     for (const spec of NOTIFY_FIELDS) {
       const input = this.inputs.get(spec.key);
@@ -199,7 +210,19 @@ export class NotificationsCard {
       if (firstInvalid !== undefined) this.inputs.get(firstInvalid)?.focus();
       return;
     }
-    const patch = buildNotificationsPatch(this.enabledEl?.checked ?? true, values);
+    const historyOn = this.historyEl?.checked ?? this.loadedHistory;
+    const history = historyOn === this.loadedHistory ? null : historyOn;
+    // Turning the history off deletes the saved events, so ask first.
+    if (history === false) {
+      const ok = await confirmDialog({
+        title: "Delete saved events?",
+        body: "Turning off saved events deletes the events the appliance has saved from previous sessions. This cannot be undone.",
+        confirmLabel: "Delete and Save",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    const patch = buildNotificationsPatch(this.enabledEl?.checked ?? true, history, values);
     const saveBtn = part<HTMLButtonElement>(this.cardEl, "btn-notify-save");
     const discardBtn = part<HTMLButtonElement>(this.cardEl, "btn-notify-discard");
     this.saving = true;

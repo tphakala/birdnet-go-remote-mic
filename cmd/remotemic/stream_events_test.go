@@ -122,6 +122,12 @@ func TestStreamEventsNormalConnectDisconnect(t *testing.T) {
 	if want := evPath + " from " + evRemote; first.n.Source != want {
 		t.Errorf("connect source = %q, want %q", first.n.Source, want)
 	}
+	// Subject is what the saved history keeps, so it must not name the client.
+	for i := range pub.notes {
+		if got := pub.notes[i].n.Subject; got != evPath {
+			t.Errorf("note %d subject = %q, want %q", i, got, evPath)
+		}
+	}
 	second := pub.notes[1]
 	if second.op != opPublish || second.n.Title != "Client disconnected" || second.n.Kind != notify.KindEvent {
 		t.Errorf("second note = %+v, want a client-disconnected event publish", second)
@@ -409,6 +415,9 @@ func TestStreamEventsHostsFlapIndependently(t *testing.T) {
 	}
 	if want := evPath + " from " + evHostA; onset.n.Source != want {
 		t.Errorf("onset source = %q, want %q", onset.n.Source, want)
+	}
+	if onset.n.Subject != evPath {
+		t.Errorf("onset subject = %q, want %q", onset.n.Subject, evPath)
 	}
 	if !strings.Contains(onset.n.Message, evHostA) || !strings.Contains(onset.n.Message, evPath) {
 		t.Errorf("onset message %q does not name the host and the path", onset.n.Message)

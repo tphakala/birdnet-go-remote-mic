@@ -2912,7 +2912,7 @@ dialog::backdrop {
   margin-bottom: 6px;
 }
 
-/* Log card footer: the retention note. */
+/* Log and Previous Sessions card footers: the retention notes. */
 .ev-log-foot {
   border-top: 1px solid var(--border-subtle);
   padding-top: 10px;

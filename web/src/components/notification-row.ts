@@ -11,11 +11,16 @@
 // wall-clock time: that corrects browser/server skew and survives a server clock
 // step. Each row keeps its uptime in a data attribute so restampRows can re-map
 // it after a later re-sync moves the anchor.
+//
+// An entry of an earlier boot cannot be mapped that way, so a recorded row shows
+// the entry's own wall-clock time as a fixed date and time instead, with no
+// relative time and nothing for restampRows to find.
 
 import { formatRelative, h, setAttr, setText } from "../lib/ui.ts";
 import { TOAST_ICONS, type ToastType } from "./toast.ts";
-import { formatDuration, isoOrNull, type Lifecycle } from "../lib/events-core.ts";
-import type { Notification, NotificationSeverity } from "../lib/types.ts";
+import { formatDuration, isoOrNull, wallTimeMs, type Lifecycle } from "../lib/events-core.ts";
+import { notificationKey } from "../lib/notifications-core.ts";
+import type { EventEntry, NotificationSeverity } from "../lib/types.ts";
 
 // Notification severity maps onto the toast icon set so every surface shows the
 // same glyphs (warning uses the "warn" toast icon, info the neutral "i"). The
@@ -56,6 +61,9 @@ export interface RowOptions {
   headingLevel?: "h3" | "h4";
   unread?: boolean;
   lifecycle?: Lifecycle;
+  // recorded marks an entry of an earlier boot (full rows only): it is timed by
+  // the appliance clock, and its row id carries the boot, since ids repeat.
+  recorded?: boolean;
   // onChip makes the category and source chips buttons that apply a filter.
   onChip?: (facet: ChipFacet, value: string) => void;
 }
@@ -66,6 +74,7 @@ export interface RowOptions {
 // options; FULL_FMT's explicit fields match toLocaleString's numeric default.
 const ABS_TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const FULL_FMT = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
+const RECORDED_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 // relTime renders an instant as a relative "N ago" string.
 function relTime(ms: number, nowMs: number): string {
@@ -109,24 +118,33 @@ function ongoingText(sinceUptimeMs: number, nowMs: number, toMs: UptimeToMs): st
 }
 
 // lifecycleText is the badge label for a condition entry.
-function lifecycleText(lc: Lifecycle, n: Notification, opts: RowOptions): string {
+function lifecycleText(lc: Lifecycle, n: EventEntry, opts: RowOptions): string {
   if (lc.state === "ongoing") return ongoingText(lc.sinceUptimeMs, opts.nowMs, opts.toMs);
   if (lc.durationMs === null) return "Resolved";
   const d = formatDuration(lc.durationMs);
   return n.kind === "clear" ? `Resolved after ${d}` : `Lasted ${d}`;
 }
 
-function lifecycleBadge(lc: Lifecycle, n: Notification, opts: RowOptions): HTMLElement {
+function lifecycleBadge(lc: Lifecycle, n: EventEntry, opts: RowOptions): HTMLElement {
   const cls = lc.state === "ongoing" ? "ev-life ev-life-ongoing" : "ev-life ev-life-resolved";
   // An ongoing badge is restamped in place while the page stays open; see
   // restampRows.
   return h("span", { class: cls, "data-since": lc.state === "ongoing" ? lc.sinceUptimeMs : null }, lifecycleText(lc, n, opts));
 }
 
-export function renderNotificationRow(n: Notification, opts: RowOptions): HTMLElement {
-  // One lookup feeds both the severity badge colour and the glyph, so a row can
-  // never end up with an error colour and an info icon.
-  const sev = SEVERITY_TO_TOAST[n.severity] ?? "info";
+// recordedTime is the time slot of a recorded row.
+function recordedTime(n: EventEntry): HTMLElement {
+  const ms = wallTimeMs(n);
+  const known = Number.isFinite(ms);
+  return h(
+    "div",
+    { class: "ev-when" },
+    h("time", { class: "ev-abs-time mono", datetime: known ? isoTime(ms) : null, title: `${fullTimestamp(ms)} (appliance clock)` }, known ? RECORDED_FMT.format(ms) : "Unknown time"),
+  );
+}
+
+// liveTime is the time slot of a row of the current boot.
+function liveTime(n: EventEntry, opts: RowOptions): HTMLElement {
   const atMs = opts.toMs(n.uptimeMs);
   const iso = isoTime(atMs);
   const time = h(
@@ -142,13 +160,20 @@ export function renderNotificationRow(n: Notification, opts: RowOptions): HTMLEl
     },
     relTime(atMs, opts.nowMs),
   );
+  return opts.full ? h("div", { class: "ev-when" }, h("span", { class: "ev-abs-time mono" }, absTime(atMs)), time) : time;
+}
+
+export function renderNotificationRow(n: EventEntry, opts: RowOptions): HTMLElement {
+  // One lookup feeds both the severity badge colour and the glyph, so a row can
+  // never end up with an error colour and an info icon.
+  const sev = SEVERITY_TO_TOAST[n.severity] ?? "info";
 
   const icon = h("span", { class: "notif-row-icon sev-badge", "aria-hidden": "true" });
   icon.innerHTML = TOAST_ICONS[sev]; // static, trusted markup
 
   return h(
     opts.full ? "article" : "div",
-    { class: `notif-row sev-${sev}${opts.full ? " ev-row" : ""}${opts.unread ? " is-unread" : ""}`, "data-id": n.id },
+    { class: `notif-row sev-${sev}${opts.full ? " ev-row" : ""}${opts.unread ? " is-unread" : ""}`, "data-id": opts.recorded ? notificationKey(n) : n.id },
     icon,
     h(
       "div",
@@ -167,7 +192,7 @@ export function renderNotificationRow(n: Notification, opts: RowOptions): HTMLEl
           ),
           opts.unread && h("span", { class: "ev-unread-dot", title: "Unread" }, h("span", { class: "visually-hidden" }, "(unread)")),
         ),
-        opts.full ? h("div", { class: "ev-when" }, h("span", { class: "ev-abs-time mono" }, absTime(atMs)), time) : time,
+        opts.recorded ? recordedTime(n) : liveTime(n, opts),
       ),
       h(
         "div",

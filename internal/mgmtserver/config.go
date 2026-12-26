@@ -388,7 +388,7 @@ func configToWire(c *config.Config) mgmtapi.Config {
 }
 
 // notificationsToWire maps the notifications block to the generated wire type,
-// materializing every field (the enabled flag to its effective boolean, each
+// materializing every field (each flag to its effective boolean, each
 // threshold to its stored value) so the web UI sees concrete values rather than
 // nulls it must reinterpret. configToWire is only called on a config from the
 // store, which is always defaulted, so every threshold pointer is non-nil; each
@@ -397,6 +397,7 @@ func notificationsToWire(c *config.Config) mgmtapi.NotificationSettings {
 	n := &c.Notifications
 	return mgmtapi.NotificationSettings{
 		Enabled: new(c.NotificationsEnabled()),
+		History: new(c.HistoryEnabled()),
 		Audio: &mgmtapi.AudioAlertSettings{
 			QuietDbfs:         new(*n.Audio.QuietDbfs),
 			QuietSeconds:      new(*n.Audio.QuietSeconds),
@@ -428,6 +429,9 @@ func mergeNotifications(dst *config.Notifications, p *mgmtapi.NotificationSettin
 	if p.Enabled != nil {
 		v := *p.Enabled
 		dst.Enabled = &v
+	}
+	if p.History != nil {
+		dst.History = new(*p.History)
 	}
 	if a := p.Audio; a != nil {
 		if a.QuietDbfs != nil {

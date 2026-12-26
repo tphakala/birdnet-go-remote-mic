@@ -34,6 +34,7 @@ import type {
   LevelsEvent,
   Notification,
   NotificationSnapshot,
+  PreviousNotification,
   SystemInfo,
   UpdatePhase,
   UpdateStatus,
@@ -242,6 +243,7 @@ const CONFIG: Config = {
   auth: { token: "" },
   notifications: {
     enabled: true,
+    history: true,
     audio: { quietDbfs: -70, quietSeconds: 300, zeroSeconds: 10, clipPercent: 1, clipWindowSeconds: 60 },
     host: {
       cpuPercent: 90,
@@ -353,6 +355,26 @@ function notif(
   };
 }
 
+// previousNotifications are the saved entries of two earlier boots, oldest boot
+// first, without the message and key a live entry has.
+function previousNotifications(): PreviousNotification[] {
+  const day = 86_400_000;
+  const old = (bootId: string, id: number, agoMs: number, up: number, fields: Pick<PreviousNotification, "severity" | "category" | "kind" | "title" | "source">): PreviousNotification => ({
+    id,
+    bootId,
+    time: new Date(Date.now() - agoMs).toISOString(),
+    uptimeMs: up,
+    ...fields,
+  });
+  return [
+    old("mock-boot-prev-1", 1, 6 * day, 1_000, { severity: "info", category: "system", kind: "event", title: "Appliance started" }),
+    old("mock-boot-prev-1", 2, 5 * day, day, { severity: "warning", category: "system", kind: "onset", source: "host", title: "High SoC temperature" }),
+    old("mock-boot-prev-1", 3, 5 * day - 3_600_000, day + 3_600_000, { severity: "info", category: "system", kind: "clear", source: "host", title: "SoC temperature back to normal" }),
+    old("mock-boot-prev-2", 1, 4 * day, 1_000, { severity: "info", category: "system", kind: "event", title: "Appliance started" }),
+    old("mock-boot-prev-2", 2, 3.5 * day, day / 2, { severity: "error", category: "device", kind: "onset", source: "Pond", title: "Device disconnected" }),
+  ];
+}
+
 // The notification snapshot: active conditions (onsets without a clear) of
 // each severity, a resolved condition (onset plus clear), and one-off events of
 // every severity, so the bell panel and the Events view render every row style.
@@ -377,6 +399,7 @@ function snapshot(): NotificationSnapshot {
     capacity: 500,
     nextId: notifications.length + 1,
     notifications,
+    previousNotifications: previousNotifications(),
   };
 }
 

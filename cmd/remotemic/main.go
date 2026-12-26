@@ -32,6 +32,7 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/auth"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/filesource"
+	"github.com/tphakala/birdnet-go-remote-mic/internal/history"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/levels"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtserver"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/monitor"
@@ -733,6 +734,12 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 		})
 	}
 
+	// Deferred here, so it runs after everything below that publishes has
+	// stopped, and before the run lock is released: the "Shutting down" entry
+	// is saved, and a next process never finds this one still writing.
+	hist := startHistory(&cfg, cfgPath, center, lock != nil)
+	defer hist.Close()
+
 	prov := &provider{
 		version:     version,
 		start:       startTime,
@@ -831,6 +838,7 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 			prov:      prov,
 			events:    sse.Handler(hub, center),
 			center:    center,
+			history:   hist,
 			restartFn: stop,
 			reloader:  reloader,
 			guard:     guard,
@@ -867,6 +875,9 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 	if updates != nil {
 		group = append(group, updates)
 		go updates.Run(ctx)
+	}
+	if hist != nil {
+		group = append(group, hist) // follows notifications.history
 	}
 	app.monitors = group
 	// The monitors stop on ctx. Wait on the way out (after closeAll, which is
@@ -925,8 +936,8 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 
 	// shutdown logs and publishes the best-effort shutdown entry, so a client that
 	// stays connected to the notification stream through the drain sees why the
-	// stream ends. The ring is cleared on the next boot, so this is the last entry
-	// of the run. It runs on either exit path a signal can take: the ctx.Done case,
+	// stream ends. It is the last entry of the run, which the next one shows only
+	// if the event history is saved. It runs on either exit path a signal can take: the ctx.Done case,
 	// and the srvErr case, because a cancelled ctx makes ListenAndServe close its
 	// listener and return nil, so both cases become ready at once and select may
 	// pick srvErr; without publishing here that race would drop the entry.
@@ -982,6 +993,30 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 			return nil
 		}
 	}
+}
+
+// startHistory opens the saved event history, or returns nil when this run must
+// leave the file alone: without the management API nothing would show it, and
+// without the run lock another process may be writing it.
+func startHistory(cfg *config.Config, cfgPath string, center *notify.Center, locked bool) *history.Store {
+	if !cfg.ManagementEnabled() {
+		return nil
+	}
+	if !locked {
+		if cfg.HistoryEnabled() {
+			log.Print("history: events are not saved in this run, because the run lock could not be created")
+			center.Onset(notify.Notification{
+				Severity: notify.SeverityWarning,
+				Category: notify.CategorySystem,
+				Key:      "system:history",
+				Source:   applianceSource,
+				Title:    "Event history is not saved",
+				Message:  "The run lock could not be created, so another process may be using the saved event history; this run leaves it alone. Restart the appliance once the config directory is writable.",
+			})
+		}
+		return nil
+	}
+	return history.New(stateDirFor(cfg, cfgPath), center, cfg.Notifications.History)
 }
 
 // prepareUpdates withdraws an update request an earlier run left unclaimed,

@@ -871,6 +871,9 @@ type NotificationSettings struct {
 	// Enabled Whether the condition monitors run; defaults to true when absent. Disabling them stops the audio-signal and host-health conditions but leaves device-failure, client and config events publishing.
 	Enabled *bool `json:"enabled,omitempty"`
 
+	// History Whether the event history is saved to the appliance's disk so it survives a restart; defaults to false when absent, and does not depend on enabled. Device names and stream paths are saved; client addresses and messages are not. Turning it on saves what happens from then on; setting it to false deletes what was saved.
+	History *bool `json:"history,omitempty"`
+
 	// Host Host-health condition thresholds. Each clear threshold must sit below its onset to keep a hysteresis gap (a clear at or above the onset would chatter the condition).
 	Host *HostAlertSettings `json:"host,omitempty"`
 }
@@ -900,6 +903,9 @@ type NotificationSnapshot struct {
 	// Notifications History and active conditions, ascending by id.
 	Notifications []Notification `json:"notifications"`
 
+	// PreviousNotifications Saved entries of earlier runs, at most 500 in all. Present only while the notifications.history setting is on and the saved entries could be read, and empty when nothing was saved. A run of under five minutes that repeats an earlier one may be left out. Each run's entries are together and ascending by id, and runs are in the order they were saved, oldest first; do not sort by time, which can step between runs. These entries are never streamed on /events and do not count toward capacity or nextId.
+	PreviousNotifications *[]PreviousNotification `json:"previousNotifications,omitempty"`
+
 	// ServerTime The appliance's wall-clock time when the snapshot was taken. It is informational: an appliance without a real-time clock can step it, so place entries in time from uptimeMs rather than from wall times.
 	//
 	//
@@ -917,6 +923,52 @@ type NotificationSnapshot struct {
 type OpusSettings struct {
 	// Bitrate Encoder bitrate in bits per second; 0 selects the default of 128 kbps per channel carried (128 kbps mono, 256 kbps stereo), capped at the 510 kbps Opus maximum. An explicit value above 510000 is rejected.
 	Bitrate *int `json:"bitrate,omitempty"`
+}
+
+// PreviousNotification A saved entry of an earlier run, read-only. It carries no message or key: those can quote client addresses, file paths and error text, so they are never saved. An onset with no later clear says nothing about whether the condition is active now.
+type PreviousNotification struct {
+	// BootId Identity of the earlier run; never the snapshot's bootId.
+	//
+	// Examples: 9c1d7e204ab86f35
+	BootId string `json:"bootId"`
+
+	// Category The subsystem a notification concerns.
+	Category NotificationCategory `json:"category"`
+
+	// Id The entry's id in its own run. Ids restart at 1 each run, so only bootId and id together identify an entry.
+	//
+	//
+	// Examples: 42
+	Id int64 `json:"id"`
+
+	// Kind event is a discrete one-off; onset marks a condition becoming active and clear marks it becoming inactive, paired by key.
+	Kind NotificationKind `json:"kind"`
+
+	// Severity error is a fault needing attention; warning is a degraded state; info is routine. Only error notifications raise a client toast.
+	Severity NotificationSeverity `json:"severity"`
+
+	// Source The subject (device name, RTSP path or subsystem), cut to 128 characters. It never carries a client's address.
+	//
+	//
+	// Examples: garden
+	Source *string `json:"source,omitempty"`
+
+	// Time The appliance's wall-clock time when the entry was published. It is wrong for an entry published before an appliance without a real-time clock synced its time; uptimeMs still gives the true time between entries of the same run.
+	//
+	//
+	// Examples: 2026-09-11T23:41:00Z
+	Time time.Time `json:"time"`
+
+	// Title Short noun label, cut to 128 characters.
+	//
+	// Examples: Device failed
+	Title string `json:"title"`
+
+	// UptimeMs Milliseconds since that run's notification center started. It compares only with entries of the same bootId, never with the snapshot's uptimeMs.
+	//
+	//
+	// Examples: 93500
+	UptimeMs int64 `json:"uptimeMs"`
 }
 
 // Problem RFC 9457 problem details.
@@ -1363,7 +1415,7 @@ type ClientInterface interface {
 
 	// ListNotifications List notifications
 	//
-	// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. A full snapshot runs to about 165 KB of JSON, so the response is gzip-compressed when the request's Accept-Encoding allows it.
+	// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. While the notifications.history setting is on, saved entries of earlier runs come separately in previousNotifications. A full snapshot runs to about 165 KB of JSON (270 KB with a full saved history), so the response is gzip-compressed when the request's Accept-Encoding allows it.
 	//
 	// Corresponds with GET /notifications (the `ListNotifications` operationId).
 	ListNotifications(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1686,7 +1738,7 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // ListNotifications List notifications
 //
-// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. A full snapshot runs to about 165 KB of JSON, so the response is gzip-compressed when the request's Accept-Encoding allows it.
+// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. While the notifications.history setting is on, saved entries of earlier runs come separately in previousNotifications. A full snapshot runs to about 165 KB of JSON (270 KB with a full saved history), so the response is gzip-compressed when the request's Accept-Encoding allows it.
 //
 // Corresponds with GET /notifications (the `ListNotifications` operationId).
 func (c *Client) ListNotifications(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2682,7 +2734,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListNotificationsWithResponse List notifications
 	//
-	// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. A full snapshot runs to about 165 KB of JSON, so the response is gzip-compressed when the request's Accept-Encoding allows it.
+	// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. While the notifications.history setting is on, saved entries of earlier runs come separately in previousNotifications. A full snapshot runs to about 165 KB of JSON (270 KB with a full saved history), so the response is gzip-compressed when the request's Accept-Encoding allows it.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -3952,7 +4004,7 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 
 // ListNotificationsWithResponse List notifications
 //
-// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. A full snapshot runs to about 165 KB of JSON, so the response is gzip-compressed when the request's Accept-Encoding allows it.
+// The current notification snapshot: the boot identity, the server's wall-clock time and uptime read at one instant, the ring depth, the next id that will be assigned, and every discrete history entry still in the ring merged with every active condition (even ones the ring has trimmed), in ascending id order. Clients bootstrap and re-sync from this; the /events stream is best effort, so a gap in streamed ids means a dropped event and the client refetches here. The ring keeps the most recent 500 history entries in memory only: there is no time-based expiry, and a restart (a new bootId) starts it empty. While the notifications.history setting is on, saved entries of earlier runs come separately in previousNotifications. A full snapshot runs to about 165 KB of JSON (270 KB with a full saved history), so the response is gzip-compressed when the request's Accept-Encoding allows it.
 //
 // Returns a wrapper object for the known response body format(s).
 //

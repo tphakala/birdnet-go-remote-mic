@@ -14,18 +14,20 @@ import {
   exportJSON,
   facetCounts,
   filterEvents,
+  filterPrevious,
   formatDuration,
   isFilterActive,
   isoOrNull,
   logLayout,
   oldestCaption,
+  previousLayout,
   resultCountLabel,
   rowRetained,
   rowSignature,
   rowStale,
 } from "../src/lib/events-core.ts";
-import type { Notification } from "../src/lib/types.ts";
-import { at, notif } from "./fixtures.ts";
+import type { Notification, PreviousNotification } from "../src/lib/types.ts";
+import { at, notif, saved } from "./fixtures.ts";
 
 
 const sample: Notification[] = [
@@ -456,4 +458,63 @@ test("logLayout gives the same keys for the same input, and an added row leaves 
   assert.deepEqual(layout(rows).map((i) => i.key), before);
   const after = layout([rowAt(4, 0), ...rows]).map((i) => i.key);
   assert.deepEqual(after, [before[0], "row:4", ...before.slice(1)]);
+});
+
+// Two earlier boots in the server's order, oldest first. The later boot's clock
+// was never set, so its wall times are the older ones.
+const earlier: PreviousNotification[] = [
+  saved({ id: 1, bootId: "boot-1", time: "2026-09-10T01:00:00Z", uptimeMs: 0, kind: "onset", severity: "warning" }),
+  saved({ id: 2, bootId: "boot-1", time: "2026-09-10T01:02:00Z", uptimeMs: 120_000, kind: "clear" }),
+  saved({ id: 1, bootId: "boot-2", time: "1970-01-01T00:00:10Z", uptimeMs: 10_000, title: "Appliance started" }),
+  saved({ id: 2, bootId: "boot-2", time: "1970-01-01T00:00:20Z", uptimeMs: 20_000, kind: "onset", severity: "error" }),
+];
+
+test("previousLayout groups by boot in the server's order, never by wall time", () => {
+  const layout = previousLayout(earlier, emptyFilter());
+  assert.deepEqual(layout.map((it) => it.key), [
+    "session:boot-2",
+    "row:boot-2:2",
+    "row:boot-2:1",
+    "session:boot-1",
+    "row:boot-1:2",
+    "row:boot-1:1",
+  ]);
+  assert.deepEqual(previousLayout([], emptyFilter()), []);
+});
+
+test("previousLayout drops a session the filter empties", () => {
+  const f = emptyFilter();
+  f.severities.add("warning");
+  assert.deepEqual(previousLayout(earlier, f).map((it) => it.key), ["session:boot-1", "row:boot-1:1"]);
+});
+
+test("a search over saved entries, which have no message, matches title and source", () => {
+  const f = emptyFilter();
+  f.query = "undefined";
+  assert.deepEqual(filterPrevious(earlier, f), []);
+  f.query = "started";
+  assert.deepEqual(filterPrevious(earlier, f), [at(earlier, 2)]);
+});
+
+test("previousLayout names a session whose time is not a date", () => {
+  const head = at(previousLayout([saved({ id: 1, bootId: "boot-1", time: "never" })], emptyFilter()), 0);
+  assert.equal(head.kind === "session" && head.label, "Session with last event at an unknown time");
+});
+
+test("filterPrevious keeps the order it is given", () => {
+  const f = emptyFilter();
+  f.severities.add("error");
+  f.severities.add("warning");
+  assert.deepEqual(filterPrevious(earlier, f), [at(earlier, 0), at(earlier, 3)]);
+});
+
+test("exportJSON lists saved events apart, with no anchored time", () => {
+  const anchor = { browserMs: Date.parse("2026-09-22T12:00:00Z"), uptimeMs: 60_000 };
+  const live = [notif({ id: 1, uptimeMs: 0 })];
+  const out = JSON.parse(exportJSON(live, "boot-a", "2026-09-22T12:01:00Z", anchor, earlier)) as ExportedLog & { previousEvents: PreviousNotification[] };
+  assert.equal(out.events.length, 1);
+  assert.deepEqual(out.previousEvents.map((n) => `${n.bootId}:${n.id}`), ["boot-1:1", "boot-1:2", "boot-2:1", "boot-2:2"]);
+  assert.equal(out.previousEvents.some((n) => "anchoredTime" in n), false);
+  // With no history on offer the export keeps its earlier shape.
+  assert.equal("previousEvents" in (JSON.parse(exportJSON(live, "boot-a", "2026-09-22T12:01:00Z", anchor)) as object), false);
 });

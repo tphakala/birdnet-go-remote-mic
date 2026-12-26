@@ -1,4 +1,5 @@
-// The Events page: the full in-memory event log of the current boot. It renders
+// The Events page: the full in-memory event log of the current boot, and below
+// it the saved events of earlier boots when the appliance keeps them. It renders
 // from the same NotificationStore as the bell, but does not hide entries in the
 // per-browser dismissed set (they only count as read), so entries cleared from
 // the bell stay listed here. The page is reactive: while visible, a burst of
@@ -10,6 +11,9 @@
 // Every time on the page (row times, day groups, the oldest-entry caption,
 // ongoing durations) comes from the entries' server uptime mapped onto the
 // browser clock, so a server clock step cannot misplace or mis-measure them.
+// The Previous Sessions card is the exception: an earlier boot's uptime maps to
+// nothing, so its rows show the appliance clock's time as recorded. The card is
+// read-only: its entries are never unread, active or counted in the tiles.
 
 import { router } from "../lib/router.ts";
 import { button, clearBusy, downloadBlob, focusDropped, focusOnOrDropped, h, iconSpan, sectionHead, setBusy, setHidden, setText, svgIcon, switchControl } from "../lib/ui.ts";
@@ -19,7 +23,7 @@ import { KeyedList } from "../lib/keyed-list.ts";
 import { FilterChips } from "../components/filter-chips.ts";
 import { StatTile } from "../components/stat-tile.ts";
 import { RESTAMP_MS, SEVERITY_TO_TOAST, renderNotificationRow, restampRows, type ChipFacet } from "../components/notification-row.ts";
-import { activeConditions, eventTimeMs, uptimeToMs, type CoreState } from "../lib/notifications-core.ts";
+import { activeConditions, eventTimeMs, notificationKey, uptimeToMs, type CoreState } from "../lib/notifications-core.ts";
 import {
   CATEGORIES,
   SEVERITIES,
@@ -29,9 +33,11 @@ import {
   exportJSON,
   facetCounts,
   filterEvents,
+  filterPrevious,
   isFilterActive,
   logLayout,
   oldestCaption,
+  previousLayout,
   resultCountLabel,
   rowRetained,
   rowSignature,
@@ -39,14 +45,17 @@ import {
   type EventFilter,
   type Lifecycle,
   type LogItem,
+  type PreviousItem,
 } from "../lib/events-core.ts";
 import type { NotificationStore } from "../lib/notifications.ts";
-import type { Notification, NotificationSeverity } from "../lib/types.ts";
+import type { Notification, NotificationSeverity, PreviousNotification } from "../lib/types.ts";
 
 const ICON_ALERT =
   svgIcon('<path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>');
 const ICON_LOG =
   svgIcon('<path d="M8 6h13"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M3 6h.01"></path><path d="M3 12h.01"></path><path d="M3 18h.01"></path>');
+const ICON_HISTORY =
+  svgIcon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path>');
 const ICON_SEARCH =
   svgIcon('<circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>', 14);
 const ICON_DOWNLOAD =
@@ -199,6 +208,14 @@ export class EventsView {
   // another load.
   private noticeRetrying = false;
   private retentionNote!: HTMLElement;
+  private previousCard!: HTMLElement;
+  private previousCount!: HTMLElement;
+  private previousList!: HTMLElement;
+  private previousRows!: KeyedList<PreviousItem, HTMLElement>;
+  private previousEmpty!: HTMLElement;
+  // The keys of every saved entry, shown or filtered out, so a row the filter
+  // hid is held for a quick un-filter and one the appliance dropped is not.
+  private previousKeys = new Set<string>();
 
   constructor(store: NotificationStore) {
     this.store = store;
@@ -240,7 +257,7 @@ export class EventsView {
     };
     const tilesEl = h("div", { class: "ev-tiles" }, this.tiles.active.el, this.tiles.error.el, this.tiles.warning.el, this.tiles.info.el, this.tiles.retained.el);
 
-    this.root.append(tilesEl, this.buildActiveCard(), this.buildLogCard());
+    this.root.append(tilesEl, this.buildActiveCard(), this.buildLogCard(), this.buildPreviousCard());
   }
 
   private buildActiveCard(): HTMLElement {
@@ -299,7 +316,7 @@ export class EventsView {
       this.cancelAnnounce();
       this.announceTimer = window.setTimeout(() => {
         this.announceTimer = null;
-        setText(this.announceEl, this.resultText.textContent ?? "");
+        setText(this.announceEl, this.filterAnnouncement());
       }, 500);
     });
     this.searchKbd = h("kbd", { class: "ev-search-kbd", "aria-hidden": "true" }, "/");
@@ -394,6 +411,41 @@ export class EventsView {
     const foot = h("div", { class: "ev-log-foot" }, this.retentionNote);
 
     card.append(head, toolbar, this.filterBar, this.loadNotice, this.listEl, this.emptyEl, foot);
+    return card;
+  }
+
+  // buildPreviousCard is the saved history of earlier boots. It has no controls
+  // of its own: the log's search and filters narrow it too.
+  private buildPreviousCard(): HTMLElement {
+    const card = h("section", { class: "config-section-card ev-previous-card", "aria-label": "Previous Sessions", hidden: true });
+    const { head } = sectionHead(
+      ICON_HISTORY,
+      "Previous Sessions",
+      "Saved events from before the appliance last restarted. Times are from the appliance's own clock and may be wrong if it was not yet set.",
+      "ev-section-head",
+    );
+    this.previousCount = h("span", { class: "ev-result-text" });
+    this.previousList = h("div", { class: "ev-list ev-previous-list" });
+    // Session headers are h3 and rows h4, as the log's day headers and rows are.
+    // A saved entry never changes, so a line is drawn once and never goes stale.
+    this.previousRows = new KeyedList<PreviousItem, HTMLElement>(this.previousList, {
+      key: (it) => it.key,
+      create: (it) =>
+        it.kind === "session"
+          ? h("h3", { class: "ev-day" }, it.label)
+          : renderNotificationRow(it.n, { nowMs: NaN, toMs: () => NaN, full: true, recorded: true, headingLevel: "h4", onChip: this.onChip }),
+      nodes: (el) => [el],
+      retain: (_el, key) => this.previousKeys.has(key),
+    });
+    this.previousEmpty = h("p", { class: "ev-empty-body" });
+    card.append(
+      head,
+      h("div", { class: "ev-filterbar" }, this.previousCount),
+      this.previousList,
+      h("div", { class: "ev-empty" }, this.previousEmpty),
+      h("div", { class: "ev-log-foot" }, h("p", { class: "ev-retention-note" }, "Only the most recent events are saved, without their details, and those from the last minutes before a power cut may be missing.")),
+    );
+    this.previousCard = card;
     return card;
   }
 
@@ -553,11 +605,12 @@ export class EventsView {
   private exportShown(): void {
     const state = this.store.getState();
     const shown = filterEvents(state.items.values(), this.filter);
-    if (shown.length === 0) {
+    const previous = state.previous && filterPrevious(state.previous, this.filter);
+    if (shown.length === 0 && !previous?.length) {
       showToast("Nothing to export", "warn");
       return;
     }
-    const json = exportJSON(shown, state.bootId, new Date().toISOString(), state.anchor);
+    const json = exportJSON(shown, state.bootId, new Date().toISOString(), state.anchor, previous);
     downloadBlob(
       new Blob([json], { type: "application/json" }),
       `remote-mic-events-${new Date().toISOString().replace(/[:.]/g, "-")}.json`,
@@ -584,7 +637,7 @@ export class EventsView {
     if (!mark || (mark.el.isConnected && document.activeElement === mark.el)) return;
     // A user action during the render may have moved focus on purpose.
     if (!focusDropped()) return;
-    const row = mark.list.querySelector<HTMLElement>(`.notif-row[data-id="${mark.id}"]`);
+    const row = mark.list.querySelector<HTMLElement>(`.notif-row[data-id="${CSS.escape(mark.id)}"]`);
     const controls = row ? Array.from(row.querySelectorAll<HTMLElement>("button")) : [];
     const target = controls[mark.index] ?? controls[0] ?? this.logTitle;
     // The fallback can sit far from the vanished row; keep the viewport where
@@ -640,7 +693,9 @@ export class EventsView {
 
     setText(
       this.retentionNote,
-      `Kept in memory only: the appliance holds the most recent ${state.capacity} events plus any issue still in effect, and the log starts empty after a restart.`,
+      state.previous === null
+        ? `Kept in memory only: the appliance holds the most recent ${state.capacity} events plus any issue still in effect, and the log starts empty after a restart.`
+        : `The log holds the most recent ${state.capacity} events since the appliance started, plus any issue still in effect. After a restart, saved events are listed under Previous Sessions.`,
     );
 
     // activeConditions is pure over state; compute it once and share it with the
@@ -649,8 +704,9 @@ export class EventsView {
     this.renderTiles(state, items, nowMs, active, loading, failed);
     this.renderActive(active, ctx);
 
-    // Facet chips and their counts.
-    const counts = facetCounts(items, this.filter);
+    // Facet chips and their counts. The filter narrows Previous Sessions too, so
+    // a chip counts both lists.
+    const counts = facetCounts(state.previous ? [...items, ...state.previous] : items, this.filter);
     this.sevChips.setSelected(this.filter.severities);
     this.sevChips.setCounts(new Map(Object.entries(counts.severity)));
     this.catChips.setSelected(this.filter.categories);
@@ -668,10 +724,11 @@ export class EventsView {
     this.sourcePill.setAttribute("aria-label", `Source ${this.filter.source ?? ""}, remove filter`);
     const resultLabel = resultCountLabel(shown.length, items.length, filterActive, loading);
     setText(this.resultText, resultLabel);
+    const previousShown = this.renderPrevious(state.previous, filterActive);
     // Mirror the count into the status region only for a user filter change; a
     // store-driven (live-event) render leaves announce false so it stays silent.
     if (this.announce) {
-      setText(this.announceEl, resultLabel);
+      setText(this.announceEl, this.filterAnnouncement());
       this.announce = false;
     }
     // Speak a load failure once when it appears; it is not a user filter change,
@@ -714,10 +771,36 @@ export class EventsView {
         setHidden(this.emptyReset, true);
       } else {
         setText(this.emptyTitle, "No matching events");
-        setText(this.emptyBody, "Nothing retained matches the current filters.");
+        setText(this.emptyBody, previousShown > 0 ? "Nothing since the last restart matches the current filters. Previous Sessions has matches." : "Nothing retained matches the current filters.");
         setHidden(this.emptyReset, false);
       }
     }
+  }
+
+  // filterAnnouncement is what a filter change says: the log's result count, and
+  // that of Previous Sessions when the card shows.
+  private filterAnnouncement(): string {
+    const log = this.resultText.textContent ?? "";
+    return this.previousCard.hidden ? log : `${log}. Previous Sessions: ${this.previousCount.textContent ?? ""}`;
+  }
+
+  // renderPrevious draws the saved history (null hides the card: the appliance
+  // keeps none) and returns how many of its entries pass the filter.
+  private renderPrevious(previous: PreviousNotification[] | null, filterActive: boolean): number {
+    const entries = previous ?? [];
+    const layout = previousLayout(entries, this.filter);
+    const shown = layout.filter((it) => it.kind === "row").length;
+    this.previousKeys = new Set(entries.map((n) => `row:${notificationKey(n)}`));
+    this.previousRows.sync(layout);
+    setText(this.previousCount, resultCountLabel(shown, entries.length, filterActive, false));
+    setText(
+      this.previousEmpty,
+      shown > 0 ? "" : entries.length > 0 ? "No saved events match the current filters." : "No saved events yet. Events saved in this session are listed here after the appliance restarts.",
+    );
+    setHidden(this.previousList, shown === 0);
+    setHidden(this.previousEmpty.parentElement as HTMLElement, shown > 0);
+    setHidden(this.previousCard, previous === null);
+    return shown;
   }
 
   private renderTiles(state: CoreState, items: Notification[], nowMs: number, active: Notification[], loading: boolean, failed: boolean): void {
