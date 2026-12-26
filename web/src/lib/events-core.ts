@@ -330,6 +330,21 @@ export function oldestCaption(ms: number, nowMs: number): string {
   return dayKey(ms) === dayKey(nowMs) ? `Oldest ${time}` : `Oldest ${dayLabel(ms, nowMs)} ${time}`;
 }
 
+// retentionText is the log's footer: how much it holds, and what a restart does
+// to it. offered says the appliance lists saved events, historyOn that it is set
+// to. Set but not offered covers a file it could not read yet and a run that
+// cannot save, so the text claims neither that events are saved nor that the
+// setting is off; the appliance raises a notification with the cause.
+export function retentionText(capacity: number, historyOn: boolean, offered: boolean): string {
+  if (offered) {
+    return `The log holds the most recent ${capacity} events since the appliance started, plus any issue still in effect. After a restart, saved events are listed under Previous Sessions.`;
+  }
+  if (historyOn) {
+    return `The log holds the most recent ${capacity} events since the appliance started, plus any issue still in effect. Keeping events across restarts is on, but the saved events are not available right now. If this lasts, check the notifications for the cause.`;
+  }
+  return `Kept in memory only: the appliance holds the most recent ${capacity} events plus any issue still in effect, and the log starts empty after a restart.`;
+}
+
 // resultCountLabel is the filter status line: nothing while loading, "N of M"
 // while a filter narrows the list, else the plain count, pluralized.
 export function resultCountLabel(shown: number, total: number, filterActive: boolean, loading: boolean): string {

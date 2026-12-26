@@ -39,10 +39,16 @@ func WithNotifications(src Snapshotter) Option {
 }
 
 // HistorySource supplies the saved entries of earlier runs, with ok false while
-// saving is off or they have not been read. *history.Store implements it. Its method is called from handler goroutines
-// and must be safe for concurrent use.
+// saving is off or they have not been read. *history.Store implements it. Its
+// methods are called from handler goroutines and must be safe for concurrent
+// use.
 type HistorySource interface {
 	Previous() (entries []history.Entry, ok bool)
+	// Set follows notifications.history. A repeated value changes nothing.
+	Set(setting *bool)
+	// Removing reports whether the saved entries are still to be deleted after
+	// history was turned off.
+	Removing() bool
 }
 
 // WithHistory adds src's entries to GET /notifications while saving is on. Omit

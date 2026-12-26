@@ -420,12 +420,17 @@ tab, or with `PATCH /api/v1/config`. It is off by default. With it on:
   never raise an alert again.
 - Turning it on saves what happens from then on, not what the page already
   lists.
-- Up to 500 of the newest events, over all runs, are kept in `events.jsonl`
-  (readable only by the service user), subject to a limit of 256 KiB as well, so
-  long names can leave room for fewer. The oldest are dropped to stay within
-  both limits, never because of their age. The file is beside the management
-  certificate: in `/var/lib/remote-mic` for the installed service, otherwise in
-  the config file's directory.
+- Up to 500 of the newest events, over all runs, are kept, subject to a limit of
+  256 KiB as well, so long names can leave room for fewer. The oldest are
+  dropped to stay within both limits, never because of their age.
+- They are in a file beside the config, named after it: `config.yaml` has
+  `config.yaml.events.jsonl` (mode 0600, readable only by the service user), in
+  `/etc/remote-mic` for the installed service. Each config has its own history,
+  also when several share a directory. A symlink to a config leads to the
+  history of the config it points to.
+- A backup or copy of the config directory includes the saved events. Moving or
+  renaming the config leaves its old history file behind; move it along, or
+  delete it.
 - An appliance stuck in a quick restart loop adds at most 100 events. They
   usually push out no more than that many of the oldest, but can push out more
   when the 256 KiB limit is reached first. Of runs that end within five minutes,
@@ -442,14 +447,26 @@ tab, or with `PATCH /api/v1/config`. It is off by default. With it on:
 - Times are the appliance's clock when the event happened. On a host without a
   real-time clock they can be wrong for events before its time was synced.
 
-Setting `notifications.history` to `false` deletes the saved events, as does the
-switch on the System tab. A missing setting (the line removed, or lost with the
-config file) only stops saving and leaves the file: set `false`, or delete
-`events.jsonl`. If the file cannot be read or written, a warning
-notification says so and the appliance retries every 5 minutes; streaming is not
-affected. Damaged lines are skipped and gone after the next save. While the
-management API is disabled, or when the appliance could not create its run lock,
-it leaves the file alone: it neither saves, shows nor deletes events. `service uninstall` leaves the file in place, and
+Setting `notifications.history` to `false`, or turning off the switch on the
+System tab, makes the appliance delete the saved events. That happens just after
+the setting is saved. If it fails, a warning notification says so and the
+appliance tries again every 5 minutes and after a restart. Until the file is
+gone, the API and the System tab refuse to turn history on again, so that old
+events cannot come back. A config file edited by hand is not checked like that:
+before setting `true` again there, make sure the file is gone. Backups and
+copies are never deleted.
+
+A missing setting (the line removed, or lost with the config file) only stops
+saving and leaves the file: set `false`, or stop the appliance and delete the
+file. If the setting comes back to `true` in the same run, the events in between
+are saved too. If the file cannot be read or written, a warning notification says so and
+the appliance retries every 5 minutes; streaming is not affected. Damaged lines
+are skipped and gone after the next save.
+
+While the management API is disabled, including by an edit the running appliance
+picks up, it neither saves, shows nor starts deleting events. Without its run
+lock it leaves the file alone too, and a warning says so when history is on or
+there is a file to delete. `service uninstall` leaves the file in place, and
 `uninstall --purge` removes it.
 
 ## Updates

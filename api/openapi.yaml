@@ -1684,7 +1684,9 @@ components:
             survives a restart; defaults to false when absent, and does not
             depend on enabled. Device names and stream paths are saved; client
             addresses and messages are not. Turning it on saves what happens
-            from then on; setting it to false deletes what was saved.
+            from then on. Setting it to false makes the appliance delete what
+            was saved, just after the setting is stored; until that is done,
+            turning it on again is refused with 422.
         audio:
           $ref: "#/components/schemas/AudioAlertSettings"
         host:

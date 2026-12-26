@@ -4,9 +4,11 @@ import { clearBusy, h, part, setBusy, setFieldError, setLoading, showUnconfirmed
 import { confirmDialog } from "../../lib/modal.ts";
 import { sentence } from "../../lib/text.ts";
 import {
+  HistoryEdit,
   NOTIFY_FIELDS,
   buildNotificationsPatch,
   fieldForServerPath,
+  savedText,
   unparsedThresholds,
   type NotifyFieldSpec,
 } from "../../lib/notification-settings-core.ts";
@@ -26,9 +28,7 @@ export class NotificationsCard {
   // built once in bind so a config poll only rewrites their values.
   private readonly inputs = new Map<string, HTMLInputElement>();
   private readonly fields = new Map<string, HTMLElement>();
-  // The history setting the form was last filled with, so save sends it only
-  // when the operator changed it.
-  private loadedHistory = false;
+  private readonly historyEdit = new HistoryEdit();
   private dirty = false;
   private saving = false;
 
@@ -46,7 +46,8 @@ export class NotificationsCard {
 
   // config fills the card from a config read, unless it holds unsaved edits.
   public config(cfg: Config): void {
-    if (!this.dirty) this.populate(cfg);
+    if (this.dirty) this.historyEdit.seen(cfg.notifications?.history ?? false);
+    else this.populate(cfg);
   }
 
   // buildField builds one threshold input (label, number input with the
@@ -98,7 +99,10 @@ export class NotificationsCard {
       this.markDirty();
       this.applyEnabledState();
     });
-    this.historyEl?.addEventListener("change", () => this.markDirty());
+    this.historyEl?.addEventListener("change", () => {
+      this.historyEdit.touch();
+      this.markDirty();
+    });
     part(this.cardEl, "btn-notify-save")?.addEventListener("click", () => void this.save());
     part(this.cardEl, "btn-notify-discard")?.addEventListener("click", () => void this.discard());
   }
@@ -144,9 +148,10 @@ export class NotificationsCard {
     if (this.enabledEl && this.enabledEl.checked !== enabled) {
       this.enabledEl.checked = enabled;
     }
-    this.loadedHistory = n?.history ?? false;
-    if (this.historyEl && this.historyEl.checked !== this.loadedHistory) {
-      this.historyEl.checked = this.loadedHistory;
+    const history = n?.history ?? false;
+    this.historyEdit.filled(history);
+    if (this.historyEl && this.historyEl.checked !== history) {
+      this.historyEl.checked = history;
     }
     for (const spec of NOTIFY_FIELDS) {
       const input = this.inputs.get(spec.key);
@@ -210,13 +215,12 @@ export class NotificationsCard {
       if (firstInvalid !== undefined) this.inputs.get(firstInvalid)?.focus();
       return;
     }
-    const historyOn = this.historyEl?.checked ?? this.loadedHistory;
-    const history = historyOn === this.loadedHistory ? null : historyOn;
+    const history = this.historyEl ? this.historyEdit.change(this.historyEl.checked) : null;
     // Turning the history off deletes the saved events, so ask first.
     if (history === false) {
       const ok = await confirmDialog({
         title: "Delete saved events?",
-        body: "Turning off saved events deletes the events the appliance has saved from previous sessions. This cannot be undone.",
+        body: "Turning off saved events asks the appliance to delete the ones it has saved. Deleted events cannot be recovered.",
         confirmLabel: "Delete and Save",
         danger: true,
       });
@@ -237,9 +241,7 @@ export class NotificationsCard {
       store.applyConfig(res.config);
       await store.refreshStatus();
       if (this.actionsEl) this.actionsEl.hidden = true;
-      showToast(res.restartRequired
-        ? "Notification settings saved. Restart the appliance to finish applying the configuration."
-        : "Notification settings applied.", res.restartRequired ? "warn" : "ok");
+      showToast(savedText(history, res.restartRequired), res.restartRequired ? "warn" : "ok");
       // Disabling the Save button the operator just activated dropped keyboard
       // focus to <body>, and hiding the actions bar on success removes the
       // landing spot; re-enabling in the finally does not restore focus. Move it
@@ -248,6 +250,7 @@ export class NotificationsCard {
       // offending input (see showError), so only the success path does this.
       this.enabledEl?.focus();
     } catch (err: unknown) {
+      if (!isRefusal(err)) this.historyEdit.unconfirmed(history);
       this.showError(err);
     } finally {
       this.saving = false;

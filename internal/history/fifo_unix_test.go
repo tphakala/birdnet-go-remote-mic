@@ -12,7 +12,7 @@ import (
 // start of the appliance.
 func TestReadFileRefusesAFIFO(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), FileName)
+	path := filepath.Join(t.TempDir(), testFile)
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Skipf("mkfifo: %v", err)
 	}

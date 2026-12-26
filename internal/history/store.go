@@ -9,17 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tphakala/birdnet-go-remote-mic/internal/atomicfile"
-	"github.com/tphakala/birdnet-go-remote-mic/internal/monitor"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/notify"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/sse"
 )
-
-// FileName is the saved history inside the appliance's state directory.
-const FileName = "events.jsonl"
 
 const (
 	// flushDelay is how long after the first unsaved entry the file is
@@ -31,13 +28,16 @@ const (
 	closeWait = 5 * time.Second
 )
 
-// fileKey is the condition raised while the history file cannot be used.
-const fileKey = "system:history"
+// fileKey starts the key of the condition raised while an operation on the
+// history file fails; the operation completes it.
+const fileKey = "system:history:"
 
 // notifySource is the Source of the store's own notifications.
 const notifySource = "event history"
 
-// What a failed file operation was doing, as its notification words it.
+var errNotOwned = errors.New("the run lock could not be created, so another process may be using the file")
+
+// The file operations that can fail, as the notifications word them.
 const (
 	opRead   = "read"
 	opWrite  = "written"
@@ -75,7 +75,10 @@ func modeOf(setting *bool) mode {
 // goroutine does all file access after New; it starts when the setting first
 // asks for work, so an appliance that never turned history on has none.
 type Store struct {
-	path   string
+	path string
+	// owned says this process holds the run lock path belongs to. Without it
+	// the file is left alone, whatever the setting.
+	owned  bool
 	center *notify.Center
 	delay  time.Duration
 	// write replaces the file; a field so a test can fail it.
@@ -102,35 +105,38 @@ type Store struct {
 	// missing and came back is no such choice, so it starts nothing anew.
 	since uint64
 	fresh bool
+	// failing holds the operations with an active condition.
+	failing map[string]bool
 
-	// Only New and then the goroutine touch these. failing is the operation
-	// last reported as failed, "" when all is well; dirty says there is
-	// something to save.
-	failing string
-	dirty   bool
+	// dirty says there is something to save. Only New and then the goroutine
+	// touch it.
+	dirty bool
 }
 
-var _ monitor.Monitors = (*Store)(nil)
-
-// New returns a Store for FileName in dir. With setting on it reads the saved
+// New returns a Store for the file at path. With setting on it reads the saved
 // entries before returning, so the first snapshot the API serves already has
-// them. The caller must be the only process using dir (the run lock says so).
-func New(dir string, center *notify.Center, setting *bool) *Store {
-	s := newStore(dir, center)
+// them. owned says that the caller holds the lock that makes this the only
+// process to use path; without it the Store only reports that it cannot do what
+// the setting asks.
+func New(path string, owned bool, center *notify.Center, setting *bool) *Store {
+	s := newStore(path, center)
+	s.owned = owned
 	s.start(setting)
 	return s
 }
 
-func newStore(dir string, center *notify.Center) *Store {
+func newStore(path string, center *notify.Center) *Store {
 	return &Store{
-		path:   filepath.Join(dir, FileName),
-		center: center,
-		delay:  flushDelay,
-		write:  atomicfile.Replace,
-		wake:   make(chan struct{}, 1),
-		quit:   make(chan struct{}),
-		done:   make(chan struct{}),
-		fresh:  true,
+		path:    path,
+		owned:   true,
+		center:  center,
+		delay:   flushDelay,
+		write:   atomicfile.Replace,
+		wake:    make(chan struct{}, 1),
+		quit:    make(chan struct{}),
+		done:    make(chan struct{}),
+		fresh:   true,
+		failing: map[string]bool{},
 	}
 }
 
@@ -138,22 +144,32 @@ func newStore(dir string, center *notify.Center) *Store {
 func (s *Store) start(setting *bool) {
 	if modeOf(setting) == modeOn {
 		s.mode, s.fresh = modeOn, false // everything since the start counts
-		s.report(s.prepare())
+		// A failure is reported, and tried again by the goroutine.
+		_ = s.prepare()
 		s.mu.Lock()
 		s.launchLocked()
 		s.mu.Unlock()
 		return
 	}
-	s.set(setting)
+	s.Set(setting)
 }
 
-// Apply follows the notifications.history setting on every config reload.
-func (s *Store) Apply(settings *monitor.Settings) { s.set(settings.History) }
+// Removing reports whether a file the operator turned off is still to be
+// removed. The setting must not be saved as on until then: the removal is owed
+// in memory only, so a restart would find the setting on and the old entries
+// there.
+func (s *Store) Removing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.removeDue
+}
 
-// set moves to the mode setting asks for. It does no file access itself, since
-// a reload runs on the appliance's run loop; what the API serves changes at
-// once.
-func (s *Store) set(setting *bool) {
+// Set moves to the mode setting asks for. It does no file access itself; what
+// the API serves changes at once. Whoever stores the config calls it, in the
+// order of the saves. A config reload must not: one whose client gave up can
+// still be applying an older config after a newer one was saved, and would
+// switch recording back on after the operator turned it off.
+func (s *Store) Set(setting *bool) {
 	m := modeOf(setting)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -242,15 +258,16 @@ func (s *Store) run() {
 	// left to save, comes back after the delay, never sooner.
 	attempt := func(save bool) {
 		due = nil
-		op, err := s.prepare()
+		s.dropMoot()
+		err := s.prepare()
+		if errors.Is(err, errNotOwned) {
+			return // nothing changes that before a restart
+		}
 		if err == nil && save && s.dirty {
 			var saved bool
-			if saved, err = s.save(); err != nil {
-				op = opWrite
-			}
+			saved, err = s.save()
 			s.dirty = !saved
 		}
-		s.report(op, err)
 		if err != nil || s.dirty {
 			due = time.After(s.delay)
 		}
@@ -292,15 +309,19 @@ func (s *Store) on() bool {
 // prepare brings the file in line with the mode: it removes one the operator
 // turned off, then reads the saved entries if history is on and they are not
 // in memory yet. Nothing is written until the read has worked, so a fault that
-// passes never costs the entries already saved. On an error it names what it
-// was doing.
-func (s *Store) prepare() (op string, err error) {
+// passes never costs the entries already saved. It reports its failures and
+// recoveries itself.
+func (s *Store) prepare() error {
 	s.mu.Lock()
 	gen, removeDue, loadDue := s.gen, s.removeDue, s.mode == modeOn && !s.loaded
 	s.mu.Unlock()
+	if !s.owned {
+		return s.refuse(removeDue, loadDue)
+	}
 	if removeDue {
 		if err := s.remove(); err != nil {
-			return opRemove, err
+			s.raise(opRemove, err)
+			return err
 		}
 		s.dirty = loadDue // back on already: this run has nothing saved now
 		s.mu.Lock()
@@ -308,14 +329,18 @@ func (s *Store) prepare() (op string, err error) {
 			s.removeDue = false
 		}
 		s.mu.Unlock()
+		s.clear(opRemove)
 	}
 	if !loadDue {
-		return "", nil
+		return nil
 	}
-	s.removeTemps()
+	if err := s.removeTemps(); err != nil {
+		log.Printf("history: leftover temp file not removed: %v", err)
+	}
 	data, err := readFile(s.path)
 	if err != nil {
-		return opRead, err
+		s.raise(opRead, err)
+		return err
 	}
 	entries, skipped := decode(data, s.center.BootID())
 	s.mu.Lock()
@@ -324,7 +349,11 @@ func (s *Store) prepare() (op string, err error) {
 		s.previous, s.loaded = entries, true
 	}
 	s.mu.Unlock()
-	if current && skipped > 0 {
+	if !current {
+		return nil // the setting changed meanwhile, and its wake is pending
+	}
+	s.clear(opRead)
+	if skipped > 0 {
 		log.Printf("history: skipped %d unreadable line(s) in %s", skipped, s.path)
 		s.center.Publish(notify.Notification{
 			Severity: notify.SeverityWarning,
@@ -335,7 +364,26 @@ func (s *Store) prepare() (op string, err error) {
 			Message:  fmt.Sprintf("Skipped %d damaged line(s) of the saved event history; the next save leaves them out", skipped),
 		})
 	}
-	return "", nil
+	return nil
+}
+
+// refuse is prepare without the run lock: it touches nothing, and says so when
+// that keeps it from doing what the setting asks. With no file to remove, the
+// removal is done.
+func (s *Store) refuse(removeDue, loadDue bool) error {
+	if loadDue {
+		s.raise(opRead, errNotOwned)
+	}
+	if removeDue {
+		if _, err := os.Lstat(s.path); !errors.Is(err, fs.ErrNotExist) {
+			s.raise(opRemove, errNotOwned)
+			return errNotOwned
+		}
+		s.mu.Lock()
+		s.removeDue = false
+		s.mu.Unlock()
+	}
+	return errNotOwned
 }
 
 // save writes the entries of earlier runs and this one. It reports false, and
@@ -368,15 +416,19 @@ func (s *Store) save() (saved bool, err error) {
 	}
 	entries := trim(slices.Concat(previous, run), maxEntries, keep)
 	if err := s.write(s.path, encode(entries), filePerm); err != nil {
+		s.raise(opWrite, err)
 		return false, err
 	}
+	s.clear(opWrite)
 	return true, nil
 }
 
 // remove deletes the file and anything a cut-off write left beside it.
 func (s *Store) remove() error {
-	s.removeTemps()
 	if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := s.removeTemps(); err != nil {
 		return err
 	}
 	atomicfile.SyncDir(filepath.Dir(s.path))
@@ -384,54 +436,90 @@ func (s *Store) remove() error {
 }
 
 // removeTemps deletes the temp files an atomicfile write leaves when the power
-// goes mid-write; they hold saved entries, and would pile up.
-func (s *Store) removeTemps() {
+// goes mid-write; they hold saved entries, and would pile up. The names are
+// compared as text, since the config's own name can hold pattern characters.
+func (s *Store) removeTemps() error {
 	dir := filepath.Dir(s.path)
-	names, err := fs.Glob(os.DirFS(dir), "."+FileName+".tmp-*")
+	files, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
-	for _, name := range names {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
-			log.Printf("history: leftover temp file not removed: %v", err)
+	prefix := "." + filepath.Base(s.path) + ".tmp-"
+	for _, f := range files {
+		if !strings.HasPrefix(f.Name(), prefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, f.Name())); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-// report raises one condition while the file cannot be used and clears it once
-// it can, however many attempts lie between.
-func (s *Store) report(op string, err error) {
-	if err == nil {
-		if s.failing != "" {
-			s.failing = ""
-			log.Printf("history: the problem with %s is over", s.path)
-			s.center.Clear(fileKey, notify.Notification{
-				Severity: notify.SeverityInfo,
-				Title:    "Event history file problem over",
-				Message:  "The last operation on the saved event history file succeeded",
-			})
-		}
+// raise reports op as failed, once however many attempts fail. Each operation
+// has its own condition, so that one of them working never clears the warning
+// about another.
+func (s *Store) raise(op string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failing[op] {
 		return
 	}
-	if op == s.failing {
-		return
-	}
-	s.failing = op
+	s.failing[op] = true
 	title := "Saved events cannot be " + op
-	msg := fmt.Sprintf("The saved event history cannot be %s (%v); %s", op, err, retryText(s.delay))
-	if op == opRead {
-		msg += ". Nothing is saved meanwhile, to keep what the file holds; if this does not pass, delete the file"
+	then := fmt.Sprintf("retrying every %d minutes", int(s.delay/time.Minute))
+	switch {
+	case !s.owned:
+		if op == opRead {
+			title = "Event history is not saved"
+		}
+		then = "this run leaves it alone, so restart the appliance once the config directory is writable"
+	case op == opRead:
+		then += ". Nothing is saved meanwhile, to keep what the file holds; if this does not pass, delete " + s.path
 	}
-	log.Printf("history: %s cannot be %s: %v (%s)", s.path, op, err, retryText(s.delay))
-	if !s.center.Onset(notify.Notification{
+	log.Printf("history: %s cannot be %s: %v; %s", s.path, op, err, then)
+	s.center.Onset(notify.Notification{
 		Severity: notify.SeverityWarning,
 		Category: notify.CategorySystem,
-		Key:      fileKey,
+		Key:      fileKey + op,
 		Source:   notifySource,
 		Title:    title,
-		Message:  msg,
-	}) {
-		s.center.Update(fileKey, title, msg)
+		Message:  fmt.Sprintf("The saved event history cannot be %s (%v); %s", op, err, then),
+	})
+}
+
+// clear ends op's condition, if any, now that op has worked.
+func (s *Store) clear(op string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.failing[op] {
+		return
+	}
+	delete(s.failing, op)
+	log.Printf("history: %s was %s", s.path, op)
+	s.center.Clear(fileKey+op, notify.Notification{
+		Severity: notify.SeverityInfo,
+		Title:    "Event history file problem over",
+		Message:  "The saved event history was " + op,
+	})
+}
+
+// dropMoot ends the conditions about recording once nothing is recorded. A
+// failed removal stays: the file is still there.
+func (s *Store) dropMoot() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode == modeOn {
+		return
+	}
+	for _, op := range []string{opRead, opWrite} {
+		if s.failing[op] {
+			delete(s.failing, op)
+			s.center.Resolve(fileKey+op, "The event history is no longer being saved")
+		}
 	}
 }
 

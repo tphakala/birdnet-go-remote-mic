@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"maps"
 	"slices"
@@ -260,9 +259,4 @@ func decode(data []byte, current string) (entries []Entry, skipped int) {
 		entries = slices.Clone(entries[len(entries)-maxEntries:])
 	}
 	return entries, skipped
-}
-
-// retryText words how often a failed file operation is tried again.
-func retryText(d time.Duration) string {
-	return fmt.Sprintf("retrying every %d minutes", int(d/time.Minute))
 }

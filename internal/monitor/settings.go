@@ -33,15 +33,10 @@ type Settings struct {
 	// updates.check flag, default on). It is independent of Enabled: the
 	// check's result is surfaced in the system view as well as the bell.
 	UpdateCheck bool
-	// History is the notifications.history flag as configured: whether the
-	// event history is saved to disk, with nil (unset) told apart from false,
-	// which also removes what was saved. It is independent of Enabled.
-	History *bool
 }
 
 // SettingsFrom builds a Settings from cfg: the materialized notifications block,
-// a quiet-alert entry for every configured device, and the updates.check and
-// notifications.history flags. It reads the config but
+// a quiet-alert entry for every configured device, and the updates.check flag. It reads the config but
 // never retains a reference to it, so the returned value is safe to hand across
 // goroutines.
 func SettingsFrom(cfg *config.Config) Settings {
@@ -49,12 +44,7 @@ func SettingsFrom(cfg *config.Config) Settings {
 	for i := range cfg.Devices {
 		qa[cfg.Devices[i].Name] = cfg.Devices[i].QuietAlertEnabled()
 	}
-	var hist *bool
-	if h := cfg.Notifications.History; h != nil {
-		hist = new(*h)
-	}
 	return Settings{
-		History:     hist,
 		Enabled:     cfg.NotificationsEnabled(),
 		Audio:       cfg.Notifications.Audio,
 		Host:        cfg.Notifications.Host,

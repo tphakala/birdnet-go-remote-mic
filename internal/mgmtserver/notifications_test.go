@@ -169,11 +169,15 @@ func TestListNotificationsMapsSnapshot(t *testing.T) {
 
 // fakeHistory returns fixed entries for the previousNotifications mapping.
 type fakeHistory struct {
-	entries []history.Entry
-	on      bool
+	entries  []history.Entry
+	on       bool
+	removing bool
+	set      []*bool // every setting it was given
 }
 
 func (f *fakeHistory) Previous() (entries []history.Entry, on bool) { return f.entries, f.on }
+func (f *fakeHistory) Set(setting *bool)                            { f.set = append(f.set, setting) }
+func (f *fakeHistory) Removing() bool                               { return f.removing }
 
 func TestListNotificationsPreviousRuns(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()

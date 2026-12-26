@@ -96,17 +96,3 @@ func TestGroupApplyFansOut(t *testing.T) {
 		t.Error("Group.Apply forwarded a different pointer than it was given")
 	}
 }
-
-func TestSettingsFromHistory(t *testing.T) {
-	t.Parallel()
-	var cfg config.Config
-	if h := SettingsFrom(&cfg).History; h != nil {
-		t.Errorf("History = %t for an absent setting, want nil", *h)
-	}
-	for _, want := range []bool{true, false} {
-		cfg.Notifications.History = new(want)
-		if h := SettingsFrom(&cfg).History; h == nil || *h != want || h == cfg.Notifications.History {
-			t.Errorf("History = %v, want its own copy of %t", h, want)
-		}
-	}
-}

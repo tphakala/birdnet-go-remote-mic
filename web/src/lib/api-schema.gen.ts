@@ -926,7 +926,7 @@ export interface components {
         NotificationSettings: {
             /** @description Whether the condition monitors run; defaults to true when absent. Disabling them stops the audio-signal and host-health conditions but leaves device-failure, client and config events publishing. */
             enabled?: boolean;
-            /** @description Whether the event history is saved to the appliance's disk so it survives a restart; defaults to false when absent, and does not depend on enabled. Device names and stream paths are saved; client addresses and messages are not. Turning it on saves what happens from then on; setting it to false deletes what was saved. */
+            /** @description Whether the event history is saved to the appliance's disk so it survives a restart; defaults to false when absent, and does not depend on enabled. Device names and stream paths are saved; client addresses and messages are not. Turning it on saves what happens from then on. Setting it to false makes the appliance delete what was saved, just after the setting is stored; until that is done, turning it on again is refused with 422. */
             history?: boolean;
             audio?: components["schemas"]["AudioAlertSettings"];
             host?: components["schemas"]["HostAlertSettings"];

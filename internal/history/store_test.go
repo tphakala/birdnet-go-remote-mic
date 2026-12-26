@@ -13,9 +13,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/tphakala/birdnet-go-remote-mic/internal/monitor"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/notify"
 )
+
+// testFile is a history file as the appliance names it, with a config name that
+// is also a glob pattern.
+const testFile = "mic[1].yaml.events.jsonl"
 
 func event(title string) notify.Notification {
 	return notify.Notification{Severity: notify.SeverityInfo, Category: notify.CategorySystem, Kind: notify.KindEvent, Title: title}
@@ -28,7 +31,7 @@ func deviceDown() notify.Notification {
 // seed writes entries as an earlier run would have.
 func seed(t *testing.T, dir string, entries ...Entry) string {
 	t.Helper()
-	path := filepath.Join(dir, FileName)
+	path := filepath.Join(dir, testFile)
 	if err := os.WriteFile(path, encode(entries), filePerm); err != nil {
 		t.Fatal(err)
 	}
@@ -62,9 +65,9 @@ func exists(t *testing.T, path string) bool {
 	return err == nil
 }
 
-// apply changes the setting as a config reload does and lets the store act.
+// apply changes the setting and lets the store act.
 func apply(s *Store, setting *bool) {
-	s.Apply(&monitor.Settings{History: setting})
+	s.Set(setting)
 	synctest.Wait()
 }
 
@@ -76,13 +79,13 @@ func TestRestartKeepsRunsApart(t *testing.T) {
 		dir := t.TempDir()
 		a := notify.NewCenter()
 		a.Onset(deviceDown()) // never cleared before the restart
-		s := New(dir, a, new(true))
+		s := New(filepath.Join(dir, testFile), true, a, new(true))
 		a.Publish(event("Shutting down"))
 		s.Close()
 
 		b := notify.NewCenter()
 		b.Publish(event("Appliance started"))
-		s = New(dir, b, new(true))
+		s = New(filepath.Join(dir, testFile), true, b, new(true))
 		defer s.Close()
 		prev, on := s.Previous()
 		if !on || len(prev) != 2 {
@@ -105,7 +108,7 @@ func TestSavesInBatches(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		center := notify.NewCenter()
-		s := newStore(t.TempDir(), center)
+		s := newStore(filepath.Join(t.TempDir(), testFile), center)
 		var writes atomic.Int64
 		write := s.write
 		s.write = func(path string, data []byte, perm fs.FileMode) error {
@@ -146,7 +149,7 @@ func TestSavesARewrittenEntry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		center := notify.NewCenter()
-		s := New(t.TempDir(), center, new(true))
+		s := New(filepath.Join(t.TempDir(), testFile), true, center, new(true))
 		defer s.Close()
 		down := deviceDown()
 		center.Onset(down)
@@ -174,7 +177,7 @@ func TestSavedFileIsPrivate(t *testing.T) {
 		Source: "/garden from 10.1.2.3", Subject: pathGarden, Title: "Client reconnecting repeatedly",
 	})
 	center.Clear("stream:/garden:10.1.2.3:flap", notify.Notification{Severity: notify.SeverityInfo, Title: "Client stopped reconnecting"})
-	s := New(t.TempDir(), center, new(true))
+	s := New(filepath.Join(t.TempDir(), testFile), true, center, new(true))
 	s.Close()
 	fi, err := os.Stat(s.path)
 	if err != nil {
@@ -201,7 +204,7 @@ func TestUnsetTouchesNothing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := seed(t, dir, entry(bootA, 1))
-	s := New(dir, notify.NewCenter(), nil)
+	s := New(filepath.Join(dir, testFile), true, notify.NewCenter(), nil)
 	if s.started {
 		t.Error("a store that is off started its goroutine")
 	}
@@ -220,10 +223,10 @@ func TestTurningOffForgets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		path := seed(t, dir, entry(bootA, 1))
-		temp := filepath.Join(dir, "."+FileName+".tmp-123")
+		temp := filepath.Join(dir, "."+testFile+".tmp-123")
 		other := filepath.Join(dir, "config.yaml")
 		center := notify.NewCenter()
-		s := New(dir, center, new(true))
+		s := New(filepath.Join(dir, testFile), true, center, new(true))
 		defer s.Close()
 		for _, p := range []string{temp, other} {
 			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
@@ -231,7 +234,7 @@ func TestTurningOffForgets(t *testing.T) {
 			}
 		}
 		center.Publish(event("one"))
-		s.Apply(&monitor.Settings{History: new(false)})
+		s.Set(new(false))
 		if prev, on := s.Previous(); on || prev != nil {
 			t.Errorf("previous = %v, on %t right after turning off, want none and off", prev, on)
 		}
@@ -269,10 +272,10 @@ func TestQuickOffAndOnStillForgets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		path := seed(t, dir, entry(bootA, 1))
-		s := New(dir, notify.NewCenter(), new(true))
+		s := New(filepath.Join(dir, testFile), true, notify.NewCenter(), new(true))
 		defer s.Close()
 		synctest.Wait()
-		s.Apply(&monitor.Settings{History: new(false)})
+		s.Set(new(false))
 		apply(s, new(true))
 		if prev, _ := s.Previous(); len(prev) != 0 || exists(t, path) {
 			t.Errorf("previous = %v, file present %t, want both gone", prev, exists(t, path))
@@ -291,7 +294,7 @@ func TestTurningOffDuringASave(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		center := notify.NewCenter()
-		s := newStore(t.TempDir(), center)
+		s := newStore(filepath.Join(t.TempDir(), testFile), center)
 		writing, release := make(chan struct{}), make(chan struct{})
 		write := s.write
 		s.write = func(path string, data []byte, perm fs.FileMode) error {
@@ -303,7 +306,7 @@ func TestTurningOffDuringASave(t *testing.T) {
 		defer s.Close()
 		<-writing
 		center.Publish(event("not held up by the disk"))
-		s.Apply(&monitor.Settings{History: new(false)})
+		s.Set(new(false))
 		close(release)
 		synctest.Wait()
 		if exists(t, s.path) {
@@ -319,7 +322,7 @@ func TestUnsetKeepsTheFileForLater(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		seed(t, dir, entry(bootA, 1))
-		s := New(dir, notify.NewCenter(), new(true))
+		s := New(filepath.Join(dir, testFile), true, notify.NewCenter(), new(true))
 		defer s.Close()
 		apply(s, nil)
 		if prev, on := s.Previous(); on || prev != nil {
@@ -336,7 +339,7 @@ func TestWriteFailureIsReportedOnceAndRecovers(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		center := notify.NewCenter()
-		s := newStore(t.TempDir(), center)
+		s := newStore(filepath.Join(t.TempDir(), testFile), center)
 		var failing atomic.Bool
 		failing.Store(true)
 		var writes atomic.Int64
@@ -378,12 +381,12 @@ func TestReadFailureNeverOverwrites(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
-		path := filepath.Join(dir, FileName)
+		path := filepath.Join(dir, testFile)
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		center := notify.NewCenter()
-		s := newStore(dir, center)
+		s := newStore(filepath.Join(dir, testFile), center)
 		var writes atomic.Int64
 		write := s.write
 		s.write = func(path string, data []byte, perm fs.FileMode) error {
@@ -430,7 +433,7 @@ func TestDamagedFileStillStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	center := notify.NewCenter()
-	s := New(dir, center, new(true))
+	s := New(filepath.Join(dir, testFile), true, center, new(true))
 	defer s.Close()
 	if prev, _ := s.Previous(); ids(prev) != "a1" {
 		t.Errorf("previous = %q, want the undamaged a1", ids(prev))
@@ -493,7 +496,7 @@ func TestRestartLoopKeepsTheNight(t *testing.T) {
 			for run := range 600 {
 				center := notify.NewCenter()
 				center.Publish(notify.Started("v1"))
-				s := newStore(dir, center)
+				s := newStore(filepath.Join(dir, testFile), center)
 				write := s.write
 				s.write = func(path string, data []byte, perm fs.FileMode) error {
 					writes.Add(1)
@@ -555,7 +558,7 @@ func TestActiveOnsetOutlivesABusyRun(t *testing.T) {
 		dir := t.TempDir()
 		seed(t, dir, entry(bootA, 1))
 		center := notify.NewCenter()
-		s := New(dir, center, new(true))
+		s := New(filepath.Join(dir, testFile), true, center, new(true))
 		center.Onset(deviceDown())
 		for range maxEntries + 50 {
 			center.Publish(event("chatter"))
@@ -575,7 +578,7 @@ func TestCloseIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		center := notify.NewCenter()
 		center.Publish(event("one"))
-		s := newStore(t.TempDir(), center)
+		s := newStore(filepath.Join(t.TempDir(), testFile), center)
 		release := make(chan struct{})
 		s.write = func(string, []byte, fs.FileMode) error { <-release; return nil }
 		s.start(new(true))
@@ -596,7 +599,7 @@ func TestLastEventDuringASaveIsSaved(t *testing.T) {
 	for range 40 {
 		synctest.Test(t, func(t *testing.T) {
 			center := notify.NewCenter()
-			s := newStore(t.TempDir(), center)
+			s := newStore(filepath.Join(t.TempDir(), testFile), center)
 			writing, release := make(chan struct{}, 1), make(chan struct{})
 			write, first := s.write, true
 			s.write = func(path string, data []byte, perm fs.FileMode) error {
@@ -622,4 +625,149 @@ func TestLastEventDuringASaveIsSaved(t *testing.T) {
 			}
 		})
 	}
+}
+
+// block puts something at path that can be neither read nor removed.
+func block(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRemovingUntilTheFileIsGone: a removal that fails stays owed, whatever the
+// setting does next, and says so until it works.
+func TestRemovingUntilTheFileIsGone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		center := notify.NewCenter()
+		s := New(filepath.Join(t.TempDir(), testFile), true, center, new(true))
+		defer s.Close()
+		block(t, s.path)
+		s.Set(new(false))
+		if !s.Removing() {
+			t.Error("not removing right after turning off")
+		}
+		synctest.Wait()
+		apply(s, nil)
+		if on := center.Active(); !s.Removing() || len(on) != 1 || on[0].Key != fileKey+opRemove {
+			t.Errorf("removing %t, active %+v, want true and the failed removal", s.Removing(), on)
+		}
+		if err := os.Remove(filepath.Join(s.path, "x")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(flushDelay + time.Second)
+		synctest.Wait()
+		if s.Removing() || exists(t, s.path) || len(center.Active()) != 0 {
+			t.Errorf("removing %t, file present %t, %d active, want all over", s.Removing(), exists(t, s.path), len(center.Active()))
+		}
+	})
+}
+
+// TestALeftoverKeepsTheRemovalOwed: a temp file holds saved entries too.
+func TestALeftoverKeepsTheRemovalOwed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := seed(t, dir, entry(bootA, 1))
+		s := New(path, true, notify.NewCenter(), new(true))
+		defer s.Close()
+		block(t, filepath.Join(dir, "."+testFile+".tmp-1"))
+		apply(s, new(false))
+		if exists(t, path) || !s.Removing() {
+			t.Errorf("file present %t, removing %t, want only the leftover still owed", exists(t, path), s.Removing())
+		}
+	})
+}
+
+// TestOnlyAWriteClearsAWriteFailure: reading the file, or removing it, says
+// nothing about whether it can be written.
+func TestOnlyAWriteClearsAWriteFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		center := notify.NewCenter()
+		s := newStore(filepath.Join(t.TempDir(), testFile), center)
+		var full atomic.Bool
+		full.Store(true)
+		write := s.write
+		s.write = func(path string, data []byte, perm fs.FileMode) error {
+			if full.Load() {
+				return errors.New("no space left on device")
+			}
+			return write(path, data, perm)
+		}
+		s.start(new(true))
+		defer s.Close()
+		failed := func() bool {
+			on := center.Active()
+			return len(on) == 1 && on[0].Key == fileKey+opWrite
+		}
+		time.Sleep(flushDelay + time.Second)
+		synctest.Wait()
+		if !failed() {
+			t.Fatalf("active = %+v, want the failed write", center.Active())
+		}
+		s.Set(new(false)) // both reach the goroutine as one wake
+		apply(s, new(true))
+		if !failed() {
+			t.Errorf("active = %+v after a quick off and on, want the failed write still", center.Active())
+		}
+		full.Store(false)
+		time.Sleep(flushDelay + time.Second)
+		synctest.Wait()
+		if len(center.Active()) != 0 {
+			t.Errorf("active = %+v after a good write, want none", center.Active())
+		}
+		full.Store(true)
+		center.Publish(event("one"))
+		time.Sleep(flushDelay + time.Second)
+		synctest.Wait()
+		if !failed() {
+			t.Fatalf("active = %+v, want the failed write again", center.Active())
+		}
+		apply(s, nil)
+		if len(center.Active()) != 0 {
+			t.Errorf("active = %+v once nothing is recorded, want none", center.Active())
+		}
+	})
+}
+
+// TestWithoutTheLockTheFileIsLeftAlone: another process may own the file, so
+// neither setting touches it, and both say so.
+func TestWithoutTheLockTheFileIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := seed(t, dir, entry(bootA, 1))
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		center := notify.NewCenter()
+		s := New(path, false, center, nil)
+		if len(center.Active()) != 0 {
+			t.Error("a warning although history is not configured")
+		}
+		for _, tt := range []struct {
+			setting *bool
+			key     string
+		}{{new(true), fileKey + opRead}, {new(false), fileKey + opRemove}} {
+			apply(s, tt.setting)
+			if on := center.Active(); len(on) != 1 || on[0].Key != tt.key {
+				t.Errorf("active = %+v with history %t, want %s", on, *tt.setting, tt.key)
+			}
+			if _, ok := s.Previous(); ok {
+				t.Error("entries are served without the lock")
+			}
+		}
+		center.Publish(event("one"))
+		time.Sleep(time.Hour)
+		s.Close()
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+			t.Errorf("the file changed (%v): %s", err, after)
+		}
+	})
 }

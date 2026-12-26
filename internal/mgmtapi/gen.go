@@ -871,7 +871,7 @@ type NotificationSettings struct {
 	// Enabled Whether the condition monitors run; defaults to true when absent. Disabling them stops the audio-signal and host-health conditions but leaves device-failure, client and config events publishing.
 	Enabled *bool `json:"enabled,omitempty"`
 
-	// History Whether the event history is saved to the appliance's disk so it survives a restart; defaults to false when absent, and does not depend on enabled. Device names and stream paths are saved; client addresses and messages are not. Turning it on saves what happens from then on; setting it to false deletes what was saved.
+	// History Whether the event history is saved to the appliance's disk so it survives a restart; defaults to false when absent, and does not depend on enabled. Device names and stream paths are saved; client addresses and messages are not. Turning it on saves what happens from then on. Setting it to false makes the appliance delete what was saved, just after the setting is stored; until that is done, turning it on again is refused with 422.
 	History *bool `json:"history,omitempty"`
 
 	// Host Host-health condition thresholds. Each clear threshold must sit below its onset to keep a hysteresis gap (a clear at or above the onset would chatter the condition).

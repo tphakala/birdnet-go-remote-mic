@@ -155,6 +155,9 @@ func (s *Server) PatchConfig(ctx context.Context, request mgmtapi.PatchConfigReq
 		if verr := validateWrite(&cur, &prev); verr != nil {
 			return config.Config{}, verr
 		}
+		if herr := s.checkHistory(&prev, &cur); herr != nil {
+			return config.Config{}, herr
+		}
 		return cur, nil
 	})
 	if err != nil {
@@ -193,6 +196,13 @@ func (s *Server) PatchConfig(ctx context.Context, request mgmtapi.PatchConfigReq
 		if genAfter != genBefore && s.notifier != nil {
 			s.notifier.Publish(AuthChangedNotification(wasEnabled, nowEnabled))
 		}
+	}
+
+	// The event history follows the saved setting here and not in the reload,
+	// which may never run if its client gives up, or may still be applying an
+	// older config. Under patchMu the last saved setting always wins.
+	if s.history != nil {
+		s.history.Set(cur.Notifications.History)
 	}
 
 	// With a reloader mounted, apply the persisted change to the running pipeline
@@ -248,6 +258,20 @@ func (s *Server) PatchConfig(ctx context.Context, request mgmtapi.PatchConfigReq
 		Config:          configToWire(&cur),
 		RestartRequired: restartRequired,
 	}, nil
+}
+
+// checkHistory refuses to turn the event history on while the entries of an
+// earlier turning off are still to be deleted: saved as on, a restart before the
+// deletion would bring them back.
+func (s *Server) checkHistory(prev, next *config.Config) error {
+	on := func(c *config.Config) bool { h := c.Notifications.History; return h != nil && *h }
+	if s.history == nil || on(prev) || !on(next) || !s.history.Removing() {
+		return nil
+	}
+	return &config.ValidationError{
+		Field:  "notifications.history",
+		Reason: "cannot be turned on yet: the events saved earlier are still being deleted; try again shortly, and see the notifications if this persists",
+	}
 }
 
 // ClearRestartRequired ends the restart-required condition a failed hot reload

@@ -3,12 +3,16 @@ package mgmtserver
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/tphakala/birdnet-go-remote-mic/internal/auth"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
+	"github.com/tphakala/birdnet-go-remote-mic/internal/history"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtapi"
+	"github.com/tphakala/birdnet-go-remote-mic/internal/monitor"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/notify"
 )
 
@@ -287,5 +291,110 @@ func TestPatchConfigHistory(t *testing.T) {
 		if cfg := store.Config(); cfg.Notifications.History == nil || *cfg.Notifications.History != want {
 			t.Errorf("stored history = %v, want an explicit %t", cfg.Notifications.History, want)
 		}
+	}
+}
+
+// TestPatchConfigHistoryWaitsForTheRemoval pins that history cannot be saved as
+// on while the entries of an earlier turning off are still on disk, since a
+// restart would then bring them back, and that turning it off reaches the store
+// even when the client gives up during the reload.
+func TestPatchConfigHistoryWaitsForTheRemoval(t *testing.T) {
+	store, _ := tokenStore(t, "")
+	hist := &fakeHistory{}
+	gone := func(context.Context, config.Config) error { return context.Canceled }
+	s := New(&fakeProvider{}, WithConfigStore(store), WithHistory(hist), WithReloader(gone))
+	patch := func(n *mgmtapi.NotificationSettings) mgmtapi.PatchConfigResponseObject {
+		t.Helper()
+		resp, err := s.PatchConfig(t.Context(), mgmtapi.PatchConfigRequestObject{Body: &mgmtapi.ConfigPatch{Notifications: n}})
+		if err != nil {
+			t.Fatalf("PatchConfig: %v", err)
+		}
+		return resp
+	}
+	patch(&mgmtapi.NotificationSettings{History: new(false)})
+	if len(hist.set) != 1 || hist.set[0] == nil || *hist.set[0] {
+		t.Fatalf("the store was given %v, want one explicit false", hist.set)
+	}
+
+	hist.removing = true
+	resp := patch(&mgmtapi.NotificationSettings{History: new(true)})
+	if got, ok := resp.(mgmtapi.PatchConfig422ApplicationProblemPlusJSONResponse); !ok {
+		t.Errorf("PatchConfig returned %T, want 422", resp)
+	} else if got.Errors == nil || (*got.Errors)[0].Field != "notifications.history" {
+		t.Errorf("errors = %+v, want notifications.history named", got.Errors)
+	}
+	if h := store.Config().Notifications.History; h == nil || *h || len(hist.set) != 1 {
+		t.Errorf("stored history = %v, store given %d settings, want false and 1", h, len(hist.set))
+	}
+	if resp := patch(&mgmtapi.NotificationSettings{Enabled: new(true)}); !isPatched(resp) {
+		t.Errorf("an unrelated patch returned %T, want 200", resp)
+	}
+
+	hist.removing = false
+	if resp := patch(&mgmtapi.NotificationSettings{History: new(true)}); !isPatched(resp) {
+		t.Errorf("after the removal PatchConfig returned %T, want 200", resp)
+	}
+	hist.removing = true // from a hand edit; history that is on already stays on
+	if resp := patch(&mgmtapi.NotificationSettings{History: new(true)}); !isPatched(resp) {
+		t.Errorf("repeating on returned %T, want 200", resp)
+	}
+}
+
+func isPatched(resp mgmtapi.PatchConfigResponseObject) bool {
+	_, ok := resp.(mgmtapi.PatchConfig200JSONResponse)
+	return ok
+}
+
+// TestPatchConfigHistoryIgnoresALateReload: the clients give up, so the reload
+// of an earlier save (a patch or a device change, both with history on) ends
+// after a later patch turned it off, and that one's own reload never runs.
+// Nothing may be recorded from then on.
+func TestPatchConfigHistoryIgnoresALateReload(t *testing.T) {
+	for late, name := range []string{"patch", "device change"} {
+		t.Run(name, func(t *testing.T) {
+			store, _ := tokenStore(t, "")
+			center := notify.NewCenter()
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			hist := history.New(path, true, center, nil)
+			var reloads []config.Config
+			gone := func(_ context.Context, cfg config.Config) error {
+				reloads = append(reloads, cfg)
+				return context.Canceled
+			}
+			s := New(&fakeProvider{}, WithConfigStore(store), WithHistory(hist), WithReloader(gone))
+			patch := func(on bool) {
+				t.Helper()
+				resp, err := s.PatchConfig(t.Context(), mgmtapi.PatchConfigRequestObject{Body: &mgmtapi.ConfigPatch{
+					Notifications: &mgmtapi.NotificationSettings{History: new(on)},
+				}})
+				if err != nil || !isPatched(resp) {
+					t.Fatalf("PatchConfig = %T, %v, want 200", resp, err)
+				}
+			}
+			patch(true)
+			resp, err := s.DeleteDevice(t.Context(), mgmtapi.DeleteDeviceRequestObject{Name: devGarden})
+			if _, ok := resp.(mgmtapi.DeleteDevice204Response); err != nil || !ok {
+				t.Fatalf("DeleteDevice = %T, %v, want 204", resp, err)
+			}
+			patch(false)
+			if len(reloads) != 3 {
+				t.Fatalf("got %d reloads, want one for each save", len(reloads))
+			}
+			// The run loop ends a reload by applying the config to every monitor.
+			if m, ok := any(hist).(monitor.Monitors); ok {
+				m.Apply(new(monitor.SettingsFrom(&reloads[late])))
+			}
+			center.Publish(notify.Notification{Severity: notify.SeverityInfo, Category: notify.CategorySystem, Kind: notify.KindEvent, Title: "after off"})
+			hist.Close() // waits for the store to act on all of the above
+			if _, on := hist.Previous(); on {
+				t.Error("the late reload turned history back on")
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a file of saved events exists after turning off (%v)", err)
+			}
+			if h := store.Config().Notifications.History; h == nil || *h {
+				t.Errorf("stored history = %v, want an explicit false", h)
+			}
+		})
 	}
 }

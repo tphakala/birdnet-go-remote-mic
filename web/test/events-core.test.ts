@@ -22,6 +22,7 @@ import {
   oldestCaption,
   previousLayout,
   resultCountLabel,
+  retentionText,
   rowRetained,
   rowSignature,
   rowStale,
@@ -517,4 +518,12 @@ test("exportJSON lists saved events apart, with no anchored time", () => {
   assert.equal(out.previousEvents.some((n) => "anchoredTime" in n), false);
   // With no history on offer the export keeps its earlier shape.
   assert.equal("previousEvents" in (JSON.parse(exportJSON(live, "boot-a", "2026-09-22T12:01:00Z", anchor)) as object), false);
+});
+
+test("retentionText claims memory only just when history is off", () => {
+  assert.ok(retentionText(500, false, false).startsWith("Kept in memory only"));
+  const waiting = retentionText(500, true, false);
+  assert.equal(waiting.includes("memory only"), false);
+  assert.ok(waiting.includes("not available right now"));
+  assert.ok(retentionText(500, true, true).includes("listed under Previous Sessions"));
 });

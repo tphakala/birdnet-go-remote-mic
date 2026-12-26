@@ -6,10 +6,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  HistoryEdit,
   NOTIFY_FIELDS,
   buildNotificationsPatch,
   fieldForServerPath,
   parseThreshold,
+  savedText,
   unparsedThresholds,
 } from "../src/lib/notification-settings-core.ts";
 
@@ -103,4 +105,64 @@ test("temperature labels spell the unit as (°C), never (C)", () => {
   for (const label of labels) {
     assert.ok(label.endsWith("(°C)"), label);
   }
+});
+
+// edited is a HistoryEdit whose form was filled with on and whose switch the
+// operator then moved.
+function edited(on: boolean): HistoryEdit {
+  const e = new HistoryEdit();
+  e.filled(on);
+  e.touch();
+  return e;
+}
+
+test("HistoryEdit sends a moved switch only when it differs from the appliance's setting", () => {
+  assert.equal(edited(false).change(true), true);
+  assert.equal(edited(true).change(false), false);
+  // Moved and moved back.
+  assert.equal(edited(false).change(false), null);
+  assert.equal(edited(true).change(true), null);
+});
+
+test("HistoryEdit sends the opposite choice after an unanswered save, in both directions", () => {
+  for (const first of [true, false]) {
+    const e = edited(!first);
+    e.unconfirmed(e.change(first));
+    // A read while the form holds edits does not settle it.
+    e.seen(!first);
+    assert.equal(e.change(!first), !first);
+    assert.equal(e.change(first), first);
+    // Filling the form again does.
+    e.filled(!first);
+    assert.equal(e.change(!first), null);
+  }
+});
+
+test("HistoryEdit leaves the setting out while the switch is untouched, whatever another client chose", () => {
+  const e = new HistoryEdit();
+  e.filled(false);
+  e.seen(true);
+  assert.equal(e.change(false), null);
+  // An unanswered save of the thresholds alone changes nothing about that.
+  e.unconfirmed(e.change(false));
+  assert.equal(e.change(false), null);
+});
+
+test("HistoryEdit sends a chosen off after another client turned history on", () => {
+  const e = edited(false);
+  e.seen(true);
+  assert.equal(e.change(false), false);
+});
+
+test("savedText reports a requested deletion, never a finished one", () => {
+  assert.equal(savedText(null, false), "Notification settings applied.");
+  assert.equal(savedText(true, false), "Notification settings applied.");
+  assert.equal(savedText(false, false), "Notification settings applied. The appliance was asked to delete the saved events.");
+  const restart = "Restart the appliance to finish applying the configuration.";
+  assert.equal(savedText(null, true), `Notification settings saved. ${restart}`);
+  assert.equal(savedText(true, true), `Notification settings saved. ${restart}`);
+  assert.equal(
+    savedText(false, true),
+    `Notification settings saved. The appliance was asked to delete the saved events. ${restart}`,
+  );
 });

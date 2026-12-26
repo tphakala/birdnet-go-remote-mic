@@ -29,6 +29,8 @@ coverage.txt
 # Run lock a serving appliance holds beside its config (either config extension).
 *.yaml.lock
 *.yml.lock
+# Saved event history beside the config (notifications.history).
+*.events.jsonl
 # Edit lock the token commands take beside it while editing the config.
 *.lock.edit
 

@@ -39,6 +39,7 @@ import {
   oldestCaption,
   previousLayout,
   resultCountLabel,
+  retentionText,
   rowRetained,
   rowSignature,
   rowStale,
@@ -693,9 +694,7 @@ export class EventsView {
 
     setText(
       this.retentionNote,
-      state.previous === null
-        ? `Kept in memory only: the appliance holds the most recent ${state.capacity} events plus any issue still in effect, and the log starts empty after a restart.`
-        : `The log holds the most recent ${state.capacity} events since the appliance started, plus any issue still in effect. After a restart, saved events are listed under Previous Sessions.`,
+      retentionText(state.capacity, this.store.isHistoryOn(), state.previous !== null),
     );
 
     // activeConditions is pure over state; compute it once and share it with the
