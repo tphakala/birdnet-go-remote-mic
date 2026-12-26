@@ -32,6 +32,7 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/auth"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/filesource"
+	"github.com/tphakala/birdnet-go-remote-mic/internal/history"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/levels"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtserver"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/monitor"
@@ -631,16 +632,15 @@ func (p *runLockPublisher) stop() {
 	}
 }
 
-// acquireRunLock takes the process-lifetime run lock beside cfgPath. Holding it
-// keeps a second appliance off the same config and tells the token commands this
-// config is being served (and, once Publish runs, where the management API
-// listens). A token command holds the lock only for the moment of a file edit,
-// which the short wait absorbs. Only a lock already held by another appliance is
-// fatal; any other lock failure is logged and returns a nil lock, so the
-// appliance still serves (the token commands then cannot detect it and would
-// edit the config file directly).
-func acquireRunLock(cfgPath string) (*runlock.Lock, error) {
-	lockPath := runlock.PathFor(cfgPath)
+// acquireRunLock takes the process-lifetime run lock at lockPath, the
+// runlock.PathFor of cfgPath. Holding it keeps a second appliance off the same
+// config and tells the token commands this config is being served (and, once
+// Publish runs, where the management API listens). A token command holds the
+// lock only for the moment of a file edit, which the short wait absorbs. Only a
+// lock already held by another appliance is fatal; any other lock failure is
+// logged and returns a nil lock, so the appliance still serves (the token
+// commands then cannot detect it and would edit the config file directly).
+func acquireRunLock(cfgPath, lockPath string) (*runlock.Lock, error) {
 	lock, err := runlock.Acquire(lockPath, 2*time.Second)
 	switch {
 	case errors.Is(err, runlock.ErrHeld):
@@ -661,9 +661,14 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 	// so the appliance would run the pre-edit token and a later web UI save would
 	// revert the operator's change. --check does no work under the lock: it is a
 	// systemd ExecStartPre and must not fence a starting appliance.
+	//
+	// The path is resolved once: what else is named after it (the saved event
+	// history) must stay with the lock that is held, even if a symlink in
+	// cfgPath changes later.
+	lockPath := runlock.PathFor(cfgPath)
 	var lock *runlock.Lock
 	if !check {
-		l, err := acquireRunLock(cfgPath)
+		l, err := acquireRunLock(cfgPath, lockPath)
 		if err != nil {
 			return err
 		}
@@ -729,9 +734,15 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 			Key:      runLockKey,
 			Source:   applianceSource,
 			Title:    "Token commands cannot see this appliance",
-			Message:  fmt.Sprintf("The run lock %s could not be created, so remote-mic token commands edit the config file directly; restart the appliance once the directory is writable.", runlock.PathFor(cfgPath)),
+			Message:  fmt.Sprintf("The run lock %s could not be created, so remote-mic token commands edit the config file directly; restart the appliance once the directory is writable.", lockPath),
 		})
 	}
+
+	// Deferred here, so it runs after everything below that publishes has
+	// stopped, and before the run lock is released: the "Shutting down" entry
+	// is saved, and a next process never finds this one still writing.
+	hist := startHistory(&cfg, lockPath, center, lock != nil)
+	defer hist.Close()
 
 	prov := &provider{
 		version:     version,
@@ -831,6 +842,7 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 			prov:      prov,
 			events:    sse.Handler(hub, center),
 			center:    center,
+			history:   hist,
 			restartFn: stop,
 			reloader:  reloader,
 			guard:     guard,
@@ -925,8 +937,8 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 
 	// shutdown logs and publishes the best-effort shutdown entry, so a client that
 	// stays connected to the notification stream through the drain sees why the
-	// stream ends. The ring is cleared on the next boot, so this is the last entry
-	// of the run. It runs on either exit path a signal can take: the ctx.Done case,
+	// stream ends. It is the last entry of the run, which the next one shows only
+	// if the event history is saved. It runs on either exit path a signal can take: the ctx.Done case,
 	// and the srvErr case, because a cancelled ctx makes ListenAndServe close its
 	// listener and return nil, so both cases become ready at once and select may
 	// pick srvErr; without publishing here that race would drop the entry.
@@ -982,6 +994,28 @@ func run(cfgPath string, ov serveOverrides, check bool, pprofAddr string) error 
 			return nil
 		}
 	}
+}
+
+// historySuffix follows the config's own file name in that of its saved events.
+const historySuffix = ".events.jsonl"
+
+// startHistory opens the saved event history that belongs to the run lock at
+// lockPath. The file lies beside the lock and is named after the same config, so
+// every spelling of one config finds one history, no two configs share one, and
+// holding the lock (locked) is holding the file.
+func startHistory(cfg *config.Config, lockPath string, center *notify.Center, locked bool) *history.Store {
+	path := strings.TrimSuffix(lockPath, ".lock") + historySuffix
+	return history.New(path, locked, center, historySetting(cfg))
+}
+
+// historySetting is the notifications.history a run with cfg follows. It reads
+// as unset while the management API is disabled: nothing then shows the history
+// or can turn it off, so its file is left alone.
+func historySetting(cfg *config.Config) *bool {
+	if !cfg.ManagementEnabled() {
+		return nil
+	}
+	return cfg.Notifications.History
 }
 
 // prepareUpdates withdraws an update request an earlier run left unclaimed,

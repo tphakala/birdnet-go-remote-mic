@@ -678,3 +678,27 @@ func readSSEEvent(r *bufio.Reader) (name, data string, err error) {
 		}
 	}
 }
+
+// TestSubjectFollowsTheConditionAndStaysInside pins that a clear takes the
+// onset's Subject, as it does Source, and that Subject is never sent.
+func TestSubjectFollowsTheConditionAndStaysInside(t *testing.T) {
+	c := NewCenter()
+	for _, end := range []func(){
+		func() { c.Clear("k", Notification{Title: "Done"}) },
+		func() { c.Resolve("k", "gone") },
+	} {
+		c.Onset(Notification{Key: "k", Category: CategoryStream, Source: "/a from 10.0.0.5", Subject: "/subject"})
+		end()
+		all := c.Snapshot().Notifications
+		if got := all[len(all)-1]; got.Kind != KindClear || got.Subject != "/subject" {
+			t.Errorf("clear = %+v, want the onset's subject", got)
+		}
+	}
+	data, err := json.Marshal(c.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "/subject") {
+		t.Errorf("the snapshot sends Subject: %s", data)
+	}
+}

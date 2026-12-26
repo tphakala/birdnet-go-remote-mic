@@ -786,7 +786,7 @@ func voltOnset() notify.Notification {
 }
 
 func dropsOnset(key, name, title, msg string) notify.Notification {
-	return notify.Notification{Severity: notify.SeverityWarning, Category: notify.CategoryStream, Key: key, Source: name, Title: title, Message: msg}
+	return notify.Notification{Severity: notify.SeverityWarning, Category: notify.CategoryStream, Key: key, Source: name, Subject: name, Title: title, Message: msg}
 }
 
 func stageDropsOnset(name string, rate float64) notify.Notification {

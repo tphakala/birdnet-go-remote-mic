@@ -10,13 +10,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ApiError } from "../src/lib/api.ts";
-import { CLOCK_CHECK_MS, NotificationStore, type ConnectionSource } from "../src/lib/notifications.ts";
+import { CLOCK_CHECK_MS, HISTORY_MAX_SKIP, NotificationStore, type ConnectionSource } from "../src/lib/notifications.ts";
 import { prefSaveNotice } from "../src/lib/prefs.ts";
 import { resyncDelay } from "../src/lib/notifications-core.ts";
 import type { Notification, NotificationSnapshot } from "../src/lib/types.ts";
 import type { Router } from "../src/lib/router.ts";
 import type { AppStore } from "../src/lib/store.ts";
-import { FakeConnection, FakeStream, FakeTimers, notif, settle, snap, type FakeTimer } from "./fixtures.ts";
+import { FakeConnection, FakeStream, FakeTimers, at, notif, saved, settle, snap, type FakeTimer } from "./fixtures.ts";
 
 // Compile-time checks, never called: the connection seam takes the app store
 // and the fake, but not an emitter of another event map.
@@ -307,4 +307,171 @@ test("a failed automatic save stays silent; a failed mark-all-read reports once"
   } finally {
     g.localStorage = saved;
   }
+});
+
+test("saved errors of an earlier boot load without marking anything unread", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 4, severity: "error" })] }));
+  h.connect();
+  await settle();
+  const state = h.ns.getState();
+  assert.equal(state.previous?.length, 1);
+  assert.equal(state.items.size, 0);
+  assert.equal(h.changes(), 1);
+  assert.equal(reloads(h).length, 0);
+});
+
+test("the first config read already corrects a snapshot taken before the setting changed", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  h.connect();
+  await settle();
+  // Off: the saved events go at once, with no request.
+  h.ns.historyConfigured(false);
+  assert.equal(h.ns.getState().previous, null);
+  assert.equal(h.changes(), 2);
+  h.ns.historyConfigured(false);
+  assert.equal(h.changes(), 2, "a repeated setting announces nothing");
+  assert.equal(h.calls(), 1);
+});
+
+test("a first config read of off keeps a late first snapshot from listing saved events", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  const lengths: (number | undefined)[] = [];
+  h.ns.on("change", () => lengths.push(h.ns.getState().previous?.length));
+  h.connect();
+  h.ns.historyConfigured(false);
+  assert.equal(h.ns.hasLoaded(), false, "the snapshot is still on its way");
+  await settle();
+  assert.equal(h.ns.hasLoaded(), true);
+  assert.equal(h.ns.getState().previous, null);
+  assert.deepEqual(lengths, [undefined], "no render saw the saved events");
+  assert.equal(h.calls(), 1);
+});
+
+test("a first config read of on keeps the saved events of a late first snapshot", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  h.connect();
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(h.ns.getState().previous?.length, 1);
+  assert.equal(h.calls(), 1);
+});
+
+test("a first config read of on loads the saved events a snapshot lacked", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [] }));
+  h.connect();
+  await settle();
+  h.push(snap({ notifications: [], previousNotifications: [] }));
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.deepEqual(h.ns.getState().previous, []);
+  // An empty list is an answer, so the polls after it ask nothing.
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(h.calls(), 2);
+});
+
+test("a changed history setting applies while the event stream is down", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [] }));
+  await h.ns.load();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(h.ns.getState().previous?.length, 1);
+  h.ns.historyConfigured(false);
+  assert.equal(h.ns.getState().previous, null);
+  assert.equal(h.timers.pending().length, 0, "nothing is armed, so a hidden page stays quiet");
+});
+
+test("saved events that are not ready yet are asked for again, ever less often", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [] }));
+  await h.ns.load();
+  // askedAt lists the config reads that led to a request.
+  const askedAt: number[] = [];
+  for (let read = 1; read <= 400; read++) {
+    const before = h.calls();
+    h.push(snap({ notifications: [] }));
+    h.ns.historyConfigured(true);
+    await settle();
+    if (h.calls() > before) askedAt.push(read);
+  }
+  assert.deepEqual(askedAt.slice(0, 5), [1, 2, 4, 8, 16]);
+  assert.equal(at(askedAt, askedAt.length - 1) - at(askedAt, askedAt.length - 2), HISTORY_MAX_SKIP + 1);
+});
+
+test("a load under way is not doubled by the next config read", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [] }));
+  await h.ns.load();
+  h.push(snap({ notifications: [], previousNotifications: [] }));
+  h.ns.historyConfigured(true);
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(h.calls(), 2);
+});
+
+test("a snapshot requested before history was turned off and on does not bring deleted events back", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  await h.ns.load();
+  h.ns.historyConfigured(true);
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  const stale = h.ns.load();
+  h.ns.historyConfigured(false);
+  h.ns.historyConfigured(true);
+  await stale;
+  await settle();
+  assert.equal(h.ns.getState().previous, null);
+});
+
+test("a failed load of the saved events is tried again with the stream down", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [] }));
+  await h.ns.load();
+  h.push(new Error("offline"));
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(h.ns.hasFailed(), true);
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(h.ns.getState().previous?.length, 1);
+});
+
+test("a disconnect that cancels a pending re-sync does not lose the saved events", async () => {
+  const h = harness();
+  h.push(snap({ notifications: [] }));
+  h.connect();
+  await settle();
+  h.push(new Error("offline"));
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(reloads(h).length, 1);
+  h.disconnect();
+  assert.equal(reloads(h).length, 0);
+  h.push(snap({ notifications: [], previousNotifications: [saved({ id: 1 })] }));
+  h.ns.historyConfigured(true);
+  await settle();
+  assert.equal(h.ns.getState().previous?.length, 1);
+});
+
+test("a changed history setting is announced once, even while no saved events are offered", async () => {
+  const h = harness();
+  assert.equal(h.ns.isHistoryOn(), false);
+  h.ns.historyConfigured(false);
+  assert.equal(h.changes(), 0);
+  h.ns.historyConfigured(true);
+  h.ns.historyConfigured(true);
+  assert.equal(h.ns.isHistoryOn(), true);
+  assert.equal(h.changes(), 1);
+  h.ns.historyConfigured(false);
+  assert.equal(h.changes(), 2);
+  await settle();
+  assert.equal(h.calls(), 0, "the first snapshot is not this method's to load");
 });

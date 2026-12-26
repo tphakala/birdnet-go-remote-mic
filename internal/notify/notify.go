@@ -84,6 +84,13 @@ type Notification struct {
 	Source   string    `json:"source,omitempty"`
 	Title    string    `json:"title"`
 	Message  string    `json:"message"`
+	// Subject is what a stream entry concerns (an RTSP path or a device)
+	// without the client address Source usually adds. It is never sent; the
+	// saved event history keeps it in place of Source, and keeps no source for
+	// a stream entry that leaves it empty. For every other category it saves
+	// Source and Title as they are, so neither may hold a client address, a
+	// path on disk or error text.
+	Subject string `json:"-"`
 }
 
 // Snapshot is the full current state a client bootstraps and re-syncs from: the
@@ -133,7 +140,8 @@ const (
 	notificationEvent = "notification"
 	// defaultCapacity is the ring depth: enough discrete history for the web
 	// UI's Events page without unbounded growth. History is bounded by count,
-	// never by age, and lives in RAM only (a restart starts empty). At a few
+	// never by age, and lives in RAM only (a restart starts empty; the opt-in
+	// internal/history saves a copy from outside). At a few
 	// hundred bytes per entry the full ring stays well under 1 MB. Active
 	// conditions are pinned separately.
 	// The snapshot reports it as Capacity, so the web UI reads it from there
@@ -358,6 +366,7 @@ func (c *Center) Clear(key string, n Notification) bool {
 	// never lets a clear carry an empty required category.
 	n.Category = onset.Category
 	n.Source = onset.Source
+	n.Subject = onset.Subject
 	c.publishLocked(&n)
 	return true
 }
@@ -383,6 +392,7 @@ func (c *Center) Resolve(key, reason string) bool {
 		Kind:     KindClear,
 		Key:      key,
 		Source:   onset.Source,
+		Subject:  onset.Subject,
 		Title:    "Cleared",
 		Message:  reason,
 	}

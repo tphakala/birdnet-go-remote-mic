@@ -39,6 +39,11 @@ const GAP_RELOAD_DELAY_MS = 400;
 // only notifications and heartbeats (no levels) may be quiet for 15 s.
 export const CLOCK_CHECK_MS = 5_000;
 
+// HISTORY_MAX_SKIP caps the backoff of historyConfigured, in config reads: at
+// the 3 s poll it asks again about every five minutes, as often as the
+// appliance itself retries a history file it could not read.
+export const HISTORY_MAX_SKIP = 99;
+
 // ConnectionSource is the one store event the notification store follows.
 // It is spelled out rather than Pick<AppStore, "on">: tsc compares that
 // generic method loosely enough to accept an emitter of any event map.
@@ -83,6 +88,17 @@ export class NotificationStore extends Emitter<{ change: undefined }> {
   // for spotting a browser clock step (see checkClock). Null until an anchor
   // exists, and after a detected step until the re-sync lands.
   private clockRef: ClockReference | null = null;
+  // The appliance's history setting as last seen (see historyConfigured), or
+  // null before the first config read.
+  private historyOn: boolean | null = null;
+  // Counts changes of that setting, so a snapshot requested before one cannot
+  // bring back saved events the appliance has since been told to delete.
+  private historyChanges = 0;
+  // Config reads to let pass before asking for the saved events again, and how
+  // many to let pass after that (see historyConfigured).
+  private historySkip = 0;
+  private historyNextSkip = 0;
+  private historyLoading = false;
   // The persisted read state as last written (or read), so a live event that
   // did not change it does not rewrite localStorage.
   private persisted: string;
@@ -122,6 +138,54 @@ export class NotificationStore extends Emitter<{ change: undefined }> {
     return this.state;
   }
 
+  // isHistoryOn reports whether the appliance is set to save its events, as the
+  // last config read said (false before the first).
+  public isHistoryOn(): boolean {
+    return this.historyOn === true;
+  }
+
+  // historyConfigured takes the appliance's history setting from every config
+  // read and brings the saved events in line with it. It compares the setting
+  // with what the last snapshot carried, not with the setting before: the first
+  // config read may already differ from the snapshot, and the appliance may
+  // still be reading its file when history is turned on.
+  //
+  // Off: the saved events are no longer on offer, so stop listing them. On, but
+  // the snapshot had none on offer (an empty list is an offer): load again. That
+  // does not wait for the event stream, which a proxy may hold back while the
+  // poll works. The appliance may never offer any (it could not take its run
+  // lock), so each miss doubles the wait. The wait counts config reads rather
+  // than arming a timer, so it stops with the poll while the page is hidden.
+  public historyConfigured(on: boolean): void {
+    const announce = on !== this.isHistoryOn() || (!on && this.state.previous !== null);
+    if (on !== this.historyOn) {
+      // A first reading of off counts too: the first snapshot, still on its
+      // way, may carry saved events from before. A first reading of on does
+      // not, since nothing says that snapshot is out of date.
+      if (!on || this.historyOn !== null) this.historyChanges++;
+      this.historyOn = on;
+      this.historySkip = 0;
+      this.historyNextSkip = 0;
+    }
+    if (!on) this.state.previous = null;
+    if (announce) this.emitChange();
+    if (!on) return;
+    // The first snapshot is on its way by other means. A pending re-sync or a
+    // load already under way will answer too.
+    if (!this.loads.hasLoaded() || this.state.previous !== null) return;
+    if (this.historyLoading || this.reloadTimer !== null) return;
+    if (this.historySkip > 0) {
+      this.historySkip--;
+      return;
+    }
+    this.historySkip = this.historyNextSkip;
+    this.historyNextSkip = Math.min(HISTORY_MAX_SKIP, this.historyNextSkip * 2 + 1);
+    this.historyLoading = true;
+    void this.resync().finally(() => {
+      this.historyLoading = false;
+    });
+  }
+
   // hasLoaded reports whether a snapshot has been applied yet, so a consumer can
   // distinguish a genuinely empty log from one not fetched (or failed to fetch).
   public hasLoaded(): boolean {
@@ -142,6 +206,7 @@ export class NotificationStore extends Emitter<{ change: undefined }> {
   // outcome rather than from whichever load reports next.
   public async load(): Promise<boolean> {
     const token = this.loads.begin();
+    const historyChanges = this.historyChanges;
     // Both clocks are read on each side of the request: the anchor sits at the
     // midpoint of the wall readings, the step reference at the midpoint of both.
     const beforeWall = Date.now();
@@ -168,6 +233,9 @@ export class NotificationStore extends Emitter<{ change: undefined }> {
       return false;
     }
     applySnapshot(this.state, snap, wallMs);
+    // The setting changed while this was on its way: the next config read asks
+    // again if the history is on.
+    if (historyChanges !== this.historyChanges) this.state.previous = null;
     this.clockRef = { wallMs, monoMs };
     // Recorded only after a successful apply, so a snapshot that throws while
     // folding in never marks this token applied. Nothing awaits between the

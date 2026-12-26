@@ -155,6 +155,9 @@ func (s *Server) PatchConfig(ctx context.Context, request mgmtapi.PatchConfigReq
 		if verr := validateWrite(&cur, &prev); verr != nil {
 			return config.Config{}, verr
 		}
+		if herr := s.checkHistory(&prev, &cur); herr != nil {
+			return config.Config{}, herr
+		}
 		return cur, nil
 	})
 	if err != nil {
@@ -193,6 +196,13 @@ func (s *Server) PatchConfig(ctx context.Context, request mgmtapi.PatchConfigReq
 		if genAfter != genBefore && s.notifier != nil {
 			s.notifier.Publish(AuthChangedNotification(wasEnabled, nowEnabled))
 		}
+	}
+
+	// The event history follows the saved setting here and not in the reload,
+	// which may never run if its client gives up, or may still be applying an
+	// older config. Under patchMu the last saved setting always wins.
+	if s.history != nil {
+		s.history.Set(cur.Notifications.History)
 	}
 
 	// With a reloader mounted, apply the persisted change to the running pipeline
@@ -248,6 +258,20 @@ func (s *Server) PatchConfig(ctx context.Context, request mgmtapi.PatchConfigReq
 		Config:          configToWire(&cur),
 		RestartRequired: restartRequired,
 	}, nil
+}
+
+// checkHistory refuses to turn the event history on while the entries of an
+// earlier turning off are still to be deleted: saved as on, a restart before the
+// deletion would bring them back.
+func (s *Server) checkHistory(prev, next *config.Config) error {
+	on := func(c *config.Config) bool { h := c.Notifications.History; return h != nil && *h }
+	if s.history == nil || on(prev) || !on(next) || !s.history.Removing() {
+		return nil
+	}
+	return &config.ValidationError{
+		Field:  "notifications.history",
+		Reason: "cannot be turned on yet: the events saved earlier are still being deleted; try again shortly, and see the notifications if this persists",
+	}
 }
 
 // ClearRestartRequired ends the restart-required condition a failed hot reload
@@ -388,7 +412,7 @@ func configToWire(c *config.Config) mgmtapi.Config {
 }
 
 // notificationsToWire maps the notifications block to the generated wire type,
-// materializing every field (the enabled flag to its effective boolean, each
+// materializing every field (each flag to its effective boolean, each
 // threshold to its stored value) so the web UI sees concrete values rather than
 // nulls it must reinterpret. configToWire is only called on a config from the
 // store, which is always defaulted, so every threshold pointer is non-nil; each
@@ -397,6 +421,7 @@ func notificationsToWire(c *config.Config) mgmtapi.NotificationSettings {
 	n := &c.Notifications
 	return mgmtapi.NotificationSettings{
 		Enabled: new(c.NotificationsEnabled()),
+		History: new(c.HistoryEnabled()),
 		Audio: &mgmtapi.AudioAlertSettings{
 			QuietDbfs:         new(*n.Audio.QuietDbfs),
 			QuietSeconds:      new(*n.Audio.QuietSeconds),
@@ -428,6 +453,9 @@ func mergeNotifications(dst *config.Notifications, p *mgmtapi.NotificationSettin
 	if p.Enabled != nil {
 		v := *p.Enabled
 		dst.Enabled = &v
+	}
+	if p.History != nil {
+		dst.History = new(*p.History)
 	}
 	if a := p.Audio; a != nil {
 		if a.QuietDbfs != nil {

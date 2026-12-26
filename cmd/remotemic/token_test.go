@@ -684,7 +684,7 @@ func TestAcquireRunLock(t *testing.T) {
 	t.Run("held is fatal", func(t *testing.T) {
 		path := tempConfig(t)
 		holdLock(t, path, &runlock.State{PID: 4242})
-		lock, err := acquireRunLock(path)
+		lock, err := acquireRunLock(path, runlock.PathFor(path))
 		if lock != nil {
 			if rerr := lock.Release(); rerr != nil {
 				t.Errorf("Release: %v", rerr)
@@ -697,7 +697,7 @@ func TestAcquireRunLock(t *testing.T) {
 	})
 	t.Run("free is taken", func(t *testing.T) {
 		path := tempConfig(t)
-		lock, err := acquireRunLock(path)
+		lock, err := acquireRunLock(path, runlock.PathFor(path))
 		if err != nil {
 			t.Fatalf("acquireRunLock on a free lock: %v", err)
 		}
