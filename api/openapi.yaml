@@ -24,8 +24,10 @@ info:
     says auth=none rather than auth=token. The same token is the Digest
     password for the RTSP stream.
 
-    Evolution policy: additive changes only within v1. Fields may be added
-    to responses at any time; consumers must ignore unknown fields.
+    Stability: this API is not stable before remote-mic v1.0.0. Endpoints and
+    fields may change or be removed in any v0.x release; breaking changes are
+    listed in the release notes. Fields may be added to responses at any time,
+    so consumers must ignore unknown fields.
   license:
     name: Apache 2.0
     identifier: Apache-2.0

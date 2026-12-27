@@ -193,12 +193,12 @@ Ed25519 seed). The workflow runs `check-key` before publishing, so a key
 missing from `internal/releasemanifest/keys.go` fails the release early.
 GoReleaser publishes every release as not latest, and the workflow marks it
 latest only after its manifest verifies, so update checks never see a latest
-release without one. The
-schema is additive like `/api/v1`: add optional fields, never repurpose one; a
-field old readers must not ignore goes in `requires`. A `Schema` bump ships
-under a new file name beside `manifest.json`, since installed appliances keep
-fetching that one. Rotate the key by shipping the new public key in `keys.go`
-first, then switching the secret.
+release without one. The schema is additive, before v1.0.0 too: add optional
+fields, never repurpose one; a field old readers must not ignore goes in
+`requires`. A `Schema` bump ships under a new file name beside
+`manifest.json`, since installed appliances keep fetching that one. Rotate the
+key by shipping the new public key in `keys.go` first, then switching the
+secret.
 
 Before GoReleaser, the release job runs `tools/vulngate` over a govulncheck
 source scan of `./cmd/remotemic`, so a release whose code calls a
@@ -283,9 +283,22 @@ Apache-2.0 (`LICENSE`, `NOTICE`).
 - Keep `README.md` accurate when a change alters user-visible behavior,
   config, or install steps.
 
+## API stability
+
+The management API (`/api/v1`) is not stable before v1.0.0. Endpoints, fields
+and behavior may change or go away in any v0.x release when a cleaner design
+calls for it. Prefer the better API over compatibility: do not add deprecated
+aliases, adapters or shims to keep an old shape working, and do not bend a
+design to avoid a breaking change. A breaking change still updates the spec,
+the generated code, the web UI and the `token` commands together, marks its
+commit with `!`, and gets a note in the release.
+
+The release manifest and the self-update contracts (see Releases) are not part
+of this: installed appliances depend on them to update, so they stay
+compatible before v1.0.0 as well.
+
 ## Management API conventions
 
-- `/api/v1` is additive-only: never remove or repurpose a field or endpoint.
 - Errors are RFC 9457 `application/problem+json`. Wire schemas use camelCase;
   YAML config uses snake_case.
 - Live data (levels, notifications) is SSE-only on one multiplexed
