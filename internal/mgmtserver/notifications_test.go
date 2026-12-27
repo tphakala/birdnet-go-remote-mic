@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tphakala/birdnet-go-remote-mic/internal/history"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtapi"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/notify"
 )
@@ -163,5 +164,62 @@ func TestListNotificationsMapsSnapshot(t *testing.T) {
 	}
 	if n1.Kind != mgmtapi.Event || n1.Severity != mgmtapi.Info {
 		t.Errorf("entry 1 kind/severity wrong: %+v", n1)
+	}
+}
+
+// fakeHistory returns fixed entries for the previousNotifications mapping.
+type fakeHistory struct {
+	entries  []history.Entry
+	on       bool
+	removing bool
+	set      []*bool // every setting it was given
+}
+
+func (f *fakeHistory) Previous() (entries []history.Entry, on bool) { return f.entries, f.on }
+func (f *fakeHistory) Set(setting *bool)                            { f.set = append(f.set, setting) }
+func (f *fakeHistory) Removing() bool                               { return f.removing }
+
+func TestListNotificationsPreviousRuns(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	const prevBoot = "9c1d7e204ab86f35"
+	entries := []history.Entry{
+		{ID: 1, BootID: prevBoot, Time: now, UptimeMs: 50, Severity: notify.SeverityError, Category: notify.CategoryDevice, Kind: notify.KindOnset, Title: "Device lost", Source: devGarden},
+		{ID: 2, BootID: prevBoot, Time: now, Severity: notify.SeverityInfo, Category: notify.CategorySystem, Kind: notify.KindEvent, Title: "Shutting down"},
+	}
+	tests := []struct {
+		name string
+		opts []Option
+		want string // the field's JSON, "" when it must be absent
+	}{
+		{"not mounted", nil, ""},
+		{"off", []Option{WithHistory(&fakeHistory{entries: entries})}, ""},
+		{"on with nothing saved", []Option{WithHistory(&fakeHistory{on: true})}, `[]`},
+		{"on", []Option{WithHistory(&fakeHistory{entries: entries, on: true})},
+			`[{"bootId":"9c1d7e204ab86f35","category":"device","id":1,"kind":"onset","severity":"error","source":"garden","time":"2023-11-14T22:13:20Z","title":"Device lost","uptimeMs":50},` +
+				`{"bootId":"9c1d7e204ab86f35","category":"system","id":2,"kind":"event","severity":"info","time":"2023-11-14T22:13:20Z","title":"Shutting down","uptimeMs":0}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			live := &fakeSnapshotter{snap: notify.Snapshot{BootID: testBootID, ServerTime: now, Capacity: 500, NextID: 1}}
+			s := New(&fakeProvider{}, append(tt.opts, WithNotifications(live))...)
+			resp, err := s.ListNotifications(t.Context(), mgmtapi.ListNotificationsRequestObject{})
+			if err != nil {
+				t.Fatalf("ListNotifications: %v", err)
+			}
+			body, err := json.Marshal(resp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+			if string(got["previousNotifications"]) != tt.want {
+				t.Errorf("previousNotifications = %s, want %s", got["previousNotifications"], tt.want)
+			}
+			if string(got["notifications"]) != "[]" || string(got["nextId"]) != "1" {
+				t.Errorf("live part = %s, nextId %s, want it unchanged", got["notifications"], got["nextId"])
+			}
+		})
 	}
 }

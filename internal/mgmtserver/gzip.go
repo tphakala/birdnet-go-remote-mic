@@ -13,7 +13,8 @@ import (
 // gzipGET compresses the response to a GET (or HEAD) for exactly path when the
 // client accepts gzip, and passes every other request through untouched. It is
 // scoped to one route on purpose: the notification snapshot is by far the
-// largest JSON body (about 165 KB for a full ring at the default 500 entries),
+// largest JSON body (about 165 KB for a full ring at the default 500 entries,
+// and up to about 270 KB with a full saved history),
 // while the SSE stream must never be buffered by a compressor and the small
 // endpoints gain little from it. BestSpeed keeps the CPU cost low on a Pi Zero;
 // JSON this repetitive compresses well even at that level.

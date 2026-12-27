@@ -93,7 +93,11 @@ func (c *Config) AuthRequired() bool {
 // and is rejected. The clear-side durations are constants in the monitors, not
 // config.
 type Notifications struct {
-	Enabled *bool       `yaml:"enabled,omitempty"` // default on
+	Enabled *bool `yaml:"enabled,omitempty"` // default on
+	// History saves the event history to disk so it survives a restart. Unset
+	// is off too, but only an explicit false removes a file already saved: a
+	// missing config file or a downgrade can drop the setting unasked.
+	History *bool       `yaml:"history,omitempty"` // default off
 	Audio   AudioAlerts `yaml:"audio,omitempty"`
 	Host    HostAlerts  `yaml:"host,omitempty"`
 }
@@ -161,7 +165,7 @@ func cloneIntPtr(p *int) *int {
 	return &v
 }
 
-// clone returns a deep copy of n: every pointer field (Enabled and all thresholds)
+// clone returns a deep copy of n: every pointer field (the flags and all thresholds)
 // gets its own backing storage, so a caller mutating the copy cannot alias the
 // original. Used by Config.Clone, where a shallow struct copy would share the
 // threshold pointers.
@@ -189,6 +193,9 @@ func (n *Notifications) clone() Notifications {
 		v := *n.Enabled
 		out.Enabled = &v
 	}
+	if n.History != nil {
+		out.History = new(*n.History)
+	}
 	return out
 }
 
@@ -196,6 +203,12 @@ func (n *Notifications) clone() Notifications {
 // An absent block or an absent enabled flag both default on.
 func (c *Config) NotificationsEnabled() bool {
 	return c.Notifications.Enabled == nil || *c.Notifications.Enabled
+}
+
+// HistoryEnabled reports whether the event history is saved to disk. It is off
+// unless the operator turns it on, and independent of NotificationsEnabled.
+func (c *Config) HistoryEnabled() bool {
+	return c.Notifications.History != nil && *c.Notifications.History
 }
 
 // Updates configures the release update check. Check is a pointer so an

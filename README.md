@@ -320,6 +320,8 @@ auth:
   token: ""              # set a token to require credentials (see Authentication)
 updates:
   check: true            # daily check for a newer release (see Updates)
+notifications:
+  history: false         # true keeps the event history across restarts (see Event history)
 devices:
   - name: garden-mic       # unique instance name; also the mDNS label
     device: "usb:1235:8218:s=S1A2B3C4:if=0,0"   # from `remote-mic devices list`
@@ -405,6 +407,67 @@ Several clients can play one stream at once, up to 8 per stream, for example two
 BirdNET-Go instances. The stream is encoded once and shared: an extra client
 adds no encoding work, only its own packetizing, sending, a bounded queue and
 bandwidth. A client that falls behind loses its own frames, not the others'.
+
+### Event history
+
+The **Events** page lists what happened since the appliance started. That list
+is in memory only, so a restart empties it. To see what happened before a
+restart as well, turn on `notifications.history` in the config, on the System
+tab, or with `PATCH /api/v1/config`. It is off by default. With it on:
+
+- Events of earlier runs appear on the Events page apart from the current ones,
+  read-only, and in `previousNotifications` of `GET /api/v1/notifications`. They
+  never raise an alert again.
+- Turning it on saves what happens from then on, not what the page already
+  lists.
+- Up to 500 of the newest events, over all runs, are kept, subject to a limit of
+  256 KiB as well, so long names can leave room for fewer. The oldest are
+  dropped to stay within both limits, never because of their age.
+- They are in a file beside the config, named after it: `config.yaml` has
+  `config.yaml.events.jsonl` (mode 0600, readable only by the service user), in
+  `/etc/remote-mic` for the installed service. Each config has its own history,
+  also when several share a directory. A symlink to a config leads to the
+  history of the config it points to.
+- A backup or copy of the config directory includes the saved events. Moving or
+  renaming the config leaves its old history file behind; move it along, or
+  delete it.
+- An appliance stuck in a quick restart loop adds at most 100 events. They
+  usually push out no more than that many of the oldest, but can push out more
+  when the 256 KiB limit is reached first. Of runs that end within five minutes,
+  at most five in a row are saved, with up to 20 events each, and one that
+  repeats another of them is not saved at all. Longer runs are subject only to
+  the two limits above, so many of them can still displace older events.
+- Saved are the time, severity, category, title, and the device name or stream
+  path. The message is not saved, and neither are client addresses, tokens or
+  audio. Without an access token, anyone on the network can read the saved
+  events, as they can the current ones (see Authentication).
+- To spare an SD card, events are written at most every 5 minutes, and once more
+  on an orderly shutdown or restart. A power cut or a crash can lose up to the
+  last 5 minutes.
+- Times are the appliance's clock when the event happened. On a host without a
+  real-time clock they can be wrong for events before its time was synced.
+
+Setting `notifications.history` to `false`, or turning off the switch on the
+System tab, makes the appliance delete the saved events. That happens just after
+the setting is saved. If it fails, a warning notification says so and the
+appliance tries again every 5 minutes and after a restart. Until the file is
+gone, the API and the System tab refuse to turn history on again, so that old
+events cannot come back. A config file edited by hand is not checked like that:
+before setting `true` again there, make sure the file is gone. Backups and
+copies are never deleted.
+
+A missing setting (the line removed, or lost with the config file) only stops
+saving and leaves the file: set `false`, or stop the appliance and delete the
+file. If the setting comes back to `true` in the same run, the events in between
+are saved too. If the file cannot be read or written, a warning notification says so and
+the appliance retries every 5 minutes; streaming is not affected. Damaged lines
+are skipped and gone after the next save.
+
+While the management API is disabled, including by an edit the running appliance
+picks up, it neither saves, shows nor starts deleting events. Without its run
+lock it leaves the file alone too, and a warning says so when history is on or
+there is a file to delete. `service uninstall` leaves the file in place, and
+`uninstall --purge` removes it.
 
 ## Updates
 

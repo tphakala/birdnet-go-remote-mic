@@ -184,6 +184,7 @@ type Server struct {
 	cert          CertProvider
 	certMgr       CertManager
 	notifications Snapshotter
+	history       HistorySource
 	notifier      notify.Publisher
 	restartFn     func()
 	reloader      Reloader

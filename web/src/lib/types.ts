@@ -48,6 +48,11 @@ export type NotificationCategory = Schemas["NotificationCategory"];
 export type NotificationKind = Schemas["NotificationKind"];
 export type Notification = Schemas["Notification"];
 export type NotificationSnapshot = Schemas["NotificationSnapshot"];
+export type PreviousNotification = Schemas["PreviousNotification"];
+
+// EventEntry is what the event rows and filters read: a live notification, or
+// a saved one of an earlier boot, which has no message.
+export type EventEntry = PreviousNotification & Partial<Pick<Notification, "message">>;
 
 // Hand-written overrides. A field the appliance always sends today can be
 // absent from an older appliance, and a client must tolerate a later appliance

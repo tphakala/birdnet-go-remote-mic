@@ -105,7 +105,8 @@ func newStreamEvents(pub notify.Publisher, clock func() time.Time) *streamEvents
 func streamFlapKey(id flapID) string { return "stream:" + id.path + ":" + id.host + ":flap" }
 
 // streamSource renders the notification Source chip: the path and the remote
-// address the client connected from.
+// address the client connected from. An entry that uses it sets Subject to the
+// path alone, which is what the saved event history may keep.
 func streamSource(path, remote string) string { return path + " from " + remote }
 
 // pathFlap returns id's flap detector, creating it on first use. The caller
@@ -137,6 +138,7 @@ func (s *streamEvents) ClientConnected(path, remote string) {
 			Category: notify.CategoryStream,
 			Key:      streamFlapKey(id),
 			Source:   streamSource(path, id.host),
+			Subject:  path,
 			Title:    "Client reconnecting repeatedly",
 			Message:  fmt.Sprintf("A client at %s keeps reconnecting to %s; the per-connection notifications are suppressed until it settles", id.host, path),
 		})
@@ -186,6 +188,7 @@ func (s *streamEvents) AcceptFailed(err error) {
 		Category: notify.CategoryStream,
 		Key:      acceptFailingKey,
 		Source:   applianceSource,
+		Subject:  applianceSource,
 		Title:    "New clients may not get in",
 		Message:  fmt.Sprintf("The RTSP server failed to accept connections (%v). It keeps retrying, which does not disconnect the clients already playing.", err),
 	})
@@ -258,6 +261,7 @@ func clientConnected(path, remote string) notify.Notification {
 		Category: notify.CategoryStream,
 		Kind:     notify.KindEvent,
 		Source:   streamSource(path, remote),
+		Subject:  path,
 		Title:    "Client connected",
 		Message:  fmt.Sprintf("A client connected to %s from %s", path, remote),
 	}
@@ -278,6 +282,7 @@ func clientDisconnected(path, remote string, reason rtspserver.DisconnectReason)
 		Category: notify.CategoryStream,
 		Kind:     notify.KindEvent,
 		Source:   streamSource(path, remote),
+		Subject:  path,
 		Title:    "Client disconnected",
 		Message:  msg,
 	}
@@ -291,6 +296,7 @@ func clientEvicted(path, remote string) notify.Notification {
 		Category: notify.CategoryStream,
 		Kind:     notify.KindEvent,
 		Source:   streamSource(path, remote),
+		Subject:  path,
 		Title:    "Client evicted",
 		Message:  "Client dropped because the access token changed",
 	}

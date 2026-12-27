@@ -215,6 +215,11 @@ func reloadAndServe(ctx context.Context, p *mgmtParams) (*mgmtServer, error) {
 
 	running := p.storeCfg.Clone()
 	applyServeOverrides(&running, p.overrides)
+	// The API gives the history each setting it saves; with the API down, this
+	// is where an edited file reaches it.
+	if p.history != nil {
+		p.history.Set(historySetting(&running))
+	}
 	if !running.ManagementEnabled() {
 		p.center.Clear(mgmtDownKey, notify.Notification{
 			Severity: notify.SeverityInfo,

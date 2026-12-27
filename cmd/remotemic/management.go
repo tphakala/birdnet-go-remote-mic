@@ -21,6 +21,7 @@ import (
 	"github.com/tphakala/birdnet-go-remote-mic/internal/audio"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/auth"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
+	"github.com/tphakala/birdnet-go-remote-mic/internal/history"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtcert"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/mgmtserver"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/notify"
@@ -779,6 +780,8 @@ type mgmtParams struct {
 	prov      *provider
 	events    http.Handler
 	center    *notify.Center
+	// history is the saved event history; nil leaves it out of the API.
+	history   *history.Store
 	restartFn func()
 	reloader  mgmtserver.Reloader
 	guard     *auth.Guard
@@ -996,7 +999,11 @@ func serveManagement(ctx context.Context, p *mgmtParams) (*mgmtServer, error) {
 	if p.center != nil {
 		opts = append(opts, mgmtserver.WithNotifications(p.center), mgmtserver.WithNotifier(p.center))
 	}
-	// A nil *update.Manager must not become a non-nil interface.
+	// Neither a nil *history.Store nor a nil *update.Manager must become a
+	// non-nil interface.
+	if p.history != nil {
+		opts = append(opts, mgmtserver.WithHistory(p.history))
+	}
 	if p.updates != nil {
 		opts = append(opts, mgmtserver.WithUpdates(p.updates))
 	}

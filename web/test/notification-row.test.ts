@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 
 import { renderNotificationRow } from "../src/components/notification-row.ts";
 import { anchorToMs } from "../src/lib/notifications-core.ts";
-import { notif } from "./fixtures.ts";
+import { notif, saved } from "./fixtures.ts";
 
 // FakeElement records the calls h() makes. A string child is kept as text,
 // which a real element turns into a text node.
@@ -62,4 +62,24 @@ test("a full row past the Date range renders with an unknown time instead of thr
   assert.deepEqual(abs.children, []);
   const time = find(row, "time", "notif-row-time");
   assert.equal(time?.attrs.get("title"), "Unknown time");
+});
+
+test("a recorded row shows its own wall time and nothing a restamp would move", () => {
+  const n = saved({ id: 3, uptimeMs: 5_000, kind: "onset" });
+  const row = renderNotificationRow(n, { nowMs, toMs, full: true, recorded: true }) as unknown as FakeElement;
+  assert.equal(row.attrs.get("data-id"), "boot-old:3");
+  const time = find(row, "time");
+  assert.equal(time?.attrs.get("datetime"), "2026-09-10T01:00:00.000Z");
+  assert.ok(time?.attrs.get("title")?.endsWith("(appliance clock)"));
+  // restampRows selects these attributes.
+  assert.equal(time?.attrs.has("data-uptime"), false);
+  // An old onset claims nothing about now, and there is no message to show.
+  assert.equal(find(row, "span", "ev-life"), undefined);
+  assert.equal(find(row, "div", "notif-row-msg"), undefined);
+});
+
+test("a recorded row whose time is not a date says so", () => {
+  const time = find(renderNotificationRow(saved({ id: 1, time: "never" }), { nowMs, toMs, full: true, recorded: true }), "time");
+  assert.deepEqual(time?.children, ["Unknown time"]);
+  assert.equal(time?.attrs.has("datetime"), false);
 });

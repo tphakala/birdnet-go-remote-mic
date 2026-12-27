@@ -5,8 +5,8 @@
 // entries in the per-browser dismissed set; they only count as read, so clearing
 // the bell tidies the popover without removing an entry from the full event log.
 
-import { anchorToMs, type ClockAnchor } from "./notifications-core.ts";
-import type { Notification, NotificationSeverity } from "./types.ts";
+import { anchorToMs, notificationKey, type ClockAnchor } from "./notifications-core.ts";
+import type { EventEntry, Notification, NotificationSeverity, PreviousNotification } from "./types.ts";
 
 // SEVERITIES and CATEGORIES fix the facet order the page renders, most severe
 // first and categories in the order an operator scans an appliance (hardware to
@@ -40,23 +40,29 @@ export function isFilterActive(f: EventFilter): boolean {
 // selection out when counting it.
 type Facet = "severity" | "category";
 
-function matches(n: Notification, f: EventFilter, skip?: Facet): boolean {
+function matches(n: EventEntry, f: EventFilter, skip?: Facet): boolean {
   if (skip !== "severity" && f.severities.size > 0 && !f.severities.has(n.severity)) return false;
   if (skip !== "category" && f.categories.size > 0 && !f.categories.has(n.category)) return false;
   if (f.source !== null && n.source !== f.source) return false;
   const q = f.query.trim().toLowerCase();
   if (q !== "") {
-    const hay = `${n.title}\n${n.message}\n${n.source ?? ""}`.toLowerCase();
+    const hay = `${n.title}\n${n.message ?? ""}\n${n.source ?? ""}`.toLowerCase();
     if (!hay.includes(q)) return false;
   }
   return true;
 }
 
 // filterEvents returns the entries that pass every facet, newest first.
-export function filterEvents(items: Iterable<Notification>, f: EventFilter): Notification[] {
-  const out: Notification[] = [];
+export function filterEvents<N extends EventEntry>(items: Iterable<N>, f: EventFilter): N[] {
+  const out: N[] = [];
   for (const n of items) if (matches(n, f)) out.push(n);
   return out.sort((a, b) => b.id - a.id);
+}
+
+// filterPrevious returns the saved entries of earlier boots that pass every
+// facet, in the order given: ids of different boots do not compare.
+export function filterPrevious(previous: readonly PreviousNotification[], f: EventFilter): PreviousNotification[] {
+  return previous.filter((n) => matches(n, f));
 }
 
 // FacetCounts is the number of entries each chip would show if selected.
@@ -68,7 +74,7 @@ export interface FacetCounts {
 // facetCounts counts each facet value under every OTHER active filter, the usual
 // faceted-search convention: selecting "error" must not zero the warning and info
 // chips, or the operator could never see what widening the filter would add.
-export function facetCounts(items: Iterable<Notification>, f: EventFilter): FacetCounts {
+export function facetCounts(items: Iterable<EventEntry>, f: EventFilter): FacetCounts {
   const severity: Record<NotificationSeverity, number> = { error: 0, warning: 0, info: 0 };
   const category = new Map<string, number>();
   for (const c of CATEGORIES) category.set(c, 0);
@@ -180,11 +186,16 @@ export function rowRetained(cachedBoot: string | null, currentBoot: string | nul
 // which the appliance's uptime was anchor.uptimeMs), and each event an
 // anchoredTime derived from it and the entry's uptimeMs, the same corrected
 // time the page shows. Both are null before any anchor exists.
+//
+// previous holds the shown entries of earlier boots, exported as previousEvents
+// in the order given. They carry no anchoredTime: the anchor belongs to the
+// current boot and says nothing about when an earlier one ran.
 export function exportJSON(
   items: readonly Notification[],
   bootId: string | null,
   exportedAt: string,
   anchor: ClockAnchor | null = null,
+  previous: readonly PreviousNotification[] | null = null,
 ): string {
   const clockAnchor = anchor ? { browserTime: isoOrNull(anchor.browserMs), uptimeMs: anchor.uptimeMs } : null;
   const events = items
@@ -193,7 +204,7 @@ export function exportJSON(
       ...n,
       anchoredTime: isoOrNull(anchorToMs(anchor, n.uptimeMs)),
     }));
-  return JSON.stringify({ bootId, exportedAt, clockAnchor, events }, null, 2);
+  return JSON.stringify({ bootId, exportedAt, clockAnchor, events, ...(previous && { previousEvents: previous }) }, null, 2);
 }
 
 // dayKey buckets an instant by the viewer's local calendar day, as a local
@@ -268,6 +279,48 @@ export function logLayout<N extends { id: number }>(shown: readonly N[], timeMs:
   return out;
 }
 
+// SESSION_TIME_FMT names the last event of an earlier session. The year is left
+// to the row tooltips, as in the day headers above.
+const SESSION_TIME_FMT = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// wallTimeMs is an entry's own time, by the appliance clock when it was raised,
+// or NaN when it is not a date. It is the only time an earlier boot's entry has.
+export function wallTimeMs(n: Pick<EventEntry, "time">): number {
+  return Date.parse(n.time);
+}
+
+// PreviousItem is one line of the Previous Sessions list: a session header or
+// a row, keyed as LogItem is.
+export type PreviousItem =
+  | { kind: "session"; key: string; label: string }
+  | { kind: "row"; key: string; n: PreviousNotification };
+
+// previousLayout lays out the entries of earlier boots that pass the filter,
+// the most recent session first and newest first within one. previous is in the
+// server's order, oldest boot first; that order is what ranks the sessions,
+// never their wall-clock times, which a Pi without an RTC can get wrong.
+// A saved entry has no condition key, so onsets and clears are not paired: no
+// row claims an issue is ongoing, resolved, or how long it lasted.
+export function previousLayout(previous: readonly PreviousNotification[], f: EventFilter): PreviousItem[] {
+  const sessions = new Map<string, PreviousNotification[]>();
+  for (const n of previous) {
+    const session = sessions.get(n.bootId);
+    if (session) session.push(n);
+    else sessions.set(n.bootId, [n]);
+  }
+  const out: PreviousItem[] = [];
+  for (const [bootId, items] of [...sessions].reverse()) {
+    const shown = filterEvents(items, f);
+    if (shown.length === 0) continue;
+    const last = items.reduce((a, b) => (b.id > a.id ? b : a));
+    const lastMs = wallTimeMs(last);
+    const when = Number.isFinite(lastMs) ? SESSION_TIME_FMT.format(lastMs) : "at an unknown time";
+    out.push({ kind: "session", key: `session:${bootId}`, label: `Session with last event ${when}` });
+    for (const n of shown) out.push({ kind: "row", key: `row:${notificationKey(n)}`, n });
+  }
+  return out;
+}
+
 // oldestCaption is the Retained tile's caption for the oldest entry's instant:
 // the clock time alone when it is from today, else prefixed with its day label.
 // An unknown instant yields "".
@@ -275,6 +328,21 @@ export function oldestCaption(ms: number, nowMs: number): string {
   if (!Number.isFinite(ms)) return "";
   const time = CAPTION_TIME_FMT.format(ms);
   return dayKey(ms) === dayKey(nowMs) ? `Oldest ${time}` : `Oldest ${dayLabel(ms, nowMs)} ${time}`;
+}
+
+// retentionText is the log's footer: how much it holds, and what a restart does
+// to it. offered says the appliance lists saved events, historyOn that it is set
+// to. Set but not offered covers a file it could not read yet and a run that
+// cannot save, so the text claims neither that events are saved nor that the
+// setting is off; the appliance raises a notification with the cause.
+export function retentionText(capacity: number, historyOn: boolean, offered: boolean): string {
+  if (offered) {
+    return `The log holds the most recent ${capacity} events since the appliance started, plus any issue still in effect. After a restart, saved events are listed under Previous Sessions.`;
+  }
+  if (historyOn) {
+    return `The log holds the most recent ${capacity} events since the appliance started, plus any issue still in effect. Keeping events across restarts is on, but the saved events are not available right now. If this lasts, check the notifications for the cause.`;
+  }
+  return `Kept in memory only: the appliance holds the most recent ${capacity} events plus any issue still in effect, and the log starts empty after a restart.`;
 }
 
 // resultCountLabel is the filter status line: nothing while loading, "N of M"

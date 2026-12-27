@@ -85,12 +85,16 @@ export function parseThreshold(raw: string): number | null {
 }
 
 // buildNotificationsPatch assembles the block the PATCH sends from the enabled
-// flag and the raw string value of every field, keyed by NotifyFieldSpec.key. A
-// field that does not parse is omitted so a transiently cleared box leaves that
-// threshold unchanged rather than sending garbage; every field is normally
-// present because the card is populated from the materialized GET /config.
+// flag, the history flag and the raw string value of every field, keyed by
+// NotifyFieldSpec.key. history is null when the operator did not change it and
+// is then left out: an explicit false deletes the saved events, so saving a
+// threshold must not send one. A field that does not parse is omitted so a
+// transiently cleared box leaves that threshold unchanged rather than sending
+// garbage; every field is normally present because the card is populated from
+// the materialized GET /config.
 export function buildNotificationsPatch(
   enabled: boolean,
+  history: boolean | null,
   values: Record<string, string>,
 ): NotificationSettings {
   const audio: Record<string, number> = {};
@@ -101,9 +105,60 @@ export function buildNotificationsPatch(
     (spec.group === "audio" ? audio : host)[spec.key] = parsed;
   }
   const patch: NotificationSettings = { enabled };
+  if (history !== null) patch.history = history;
   if (Object.keys(audio).length > 0) patch.audio = audio as AudioAlertSettings;
   if (Object.keys(host).length > 0) patch.host = host as HostAlertSettings;
   return patch;
+}
+
+// HistoryEdit decides whether a save sends the history setting: only when the
+// operator moved the switch, and it differs from what the appliance has. So a
+// switch left alone never undoes what another client chose meanwhile, and a
+// choice made against an outdated form is still sent.
+export class HistoryEdit {
+  // The appliance's setting, or null once a save that carried it ended without
+  // an answer: it may have either value then, so the next save sends the switch
+  // as it stands, until the form is filled again.
+  private known: boolean | null = false;
+  private touched = false;
+
+  // filled records the setting the form was just filled with.
+  filled(on: boolean): void {
+    this.known = on;
+    this.touched = false;
+  }
+
+  // seen records the setting of a config read the form did not take, because it
+  // holds edits. It does not settle an unanswered save, which may apply late.
+  seen(on: boolean): void {
+    if (this.known !== null) this.known = on;
+  }
+
+  // touch records that the operator moved the switch.
+  touch(): void {
+    this.touched = true;
+  }
+
+  // change is what to send for the switch, or null to leave the setting out.
+  change(checked: boolean): boolean | null {
+    return this.touched && checked !== this.known ? checked : null;
+  }
+
+  // unconfirmed records that a save sending sent (see change) may or may not
+  // have applied.
+  unconfirmed(sent: boolean | null): void {
+    if (sent !== null) this.known = null;
+  }
+}
+
+// savedText is the toast after a successful save. The appliance deletes the
+// saved events after it has answered, and that can fail, so the text claims
+// the request and not the deletion. The request does not wait for a pending
+// restart, so the text names it then too.
+export function savedText(history: boolean | null, restartRequired: boolean): string {
+  const asked = history === false ? " The appliance was asked to delete the saved events." : "";
+  if (!restartRequired) return `Notification settings applied.${asked}`;
+  return `Notification settings saved.${asked} Restart the appliance to finish applying the configuration.`;
 }
 
 // unparsedThresholds returns the field keys whose raw input does not parse to a

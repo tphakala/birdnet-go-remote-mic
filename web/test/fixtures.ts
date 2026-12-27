@@ -2,7 +2,7 @@
 
 import { Emitter } from "../src/lib/emitter.ts";
 import type { Timers } from "../src/lib/timers.ts";
-import type { Notification, NotificationSnapshot } from "../src/lib/types.ts";
+import type { Notification, NotificationSnapshot, PreviousNotification } from "../src/lib/types.ts";
 
 // FakeTimer is one timer a FakeTimers has handed out.
 export interface FakeTimer {
@@ -81,6 +81,22 @@ export function notif(over: Partial<Notification> & { id: number }): Notificatio
   };
 }
 
+// saved builds a saved entry of an earlier boot, which has neither the message
+// nor the condition key a live one has.
+export function saved(over: Partial<PreviousNotification> & { id: number }): PreviousNotification {
+  return {
+    id: over.id,
+    bootId: over.bootId ?? "boot-old",
+    time: over.time ?? "2026-09-10T01:00:00Z",
+    uptimeMs: over.uptimeMs ?? 0,
+    severity: over.severity ?? "info",
+    category: over.category ?? "system",
+    kind: over.kind ?? "event",
+    title: over.title ?? "Title",
+    ...(over.source !== undefined && { source: over.source }),
+  };
+}
+
 // snap builds a notifications snapshot around the given entries, every other
 // field defaulted and nextId one past the highest id.
 export function snap(
@@ -94,6 +110,8 @@ export function snap(
     capacity: over.capacity ?? 500,
     nextId: over.nextId ?? (ids.length ? Math.max(...ids) + 1 : 1),
     notifications: over.notifications,
+    // Left off when not given, as an appliance that keeps no history does.
+    ...(over.previousNotifications && { previousNotifications: over.previousNotifications }),
   };
 }
 

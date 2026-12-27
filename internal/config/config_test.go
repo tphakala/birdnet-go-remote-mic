@@ -664,3 +664,18 @@ func TestFileSourcePath(t *testing.T) {
 		}
 	}
 }
+
+func TestHistorySetting(t *testing.T) {
+	t.Parallel()
+	var c Config
+	c.ApplyDefaults()
+	if c.HistoryEnabled() || c.Notifications.History != nil {
+		t.Errorf("history = %v by default, want unset and off", c.Notifications.History)
+	}
+	c.Notifications.History = new(true)
+	clone := c.Clone()
+	*c.Notifications.History = false
+	if !clone.HistoryEnabled() {
+		t.Error("a clone shares the history flag, or lost it")
+	}
+}

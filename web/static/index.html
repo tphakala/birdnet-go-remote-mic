@@ -421,6 +421,16 @@
           <div class="form-grid-2col" id="sys-notify-audio-fields"></div>
           <div class="form-group-title">Host health</div>
           <div class="form-grid-2col" id="sys-notify-host-fields"></div>
+          <div class="form-group-title">Event history</div>
+          <div class="form-field">
+            <label class="field-label" for="sys-notify-history">Saved events</label>
+            <label class="switch-control">
+              <input type="checkbox" id="sys-notify-history" class="visually-hidden" role="switch" aria-describedby="sys-notify-history-hint">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+              <span class="switch-label">Keep events across restarts</span>
+            </label>
+            <span class="field-hint" id="sys-notify-history-hint">Saves recent events on the appliance's disk, device names and stream paths included, and lists them on the Events page after a restart. Changing it from on to off and saving asks the appliance to delete them. Off by default.</span>
+          </div>
           <span class="field-error" id="sys-notify-error" role="alert"></span>
           <div class="network-actions" id="sys-notify-actions" hidden>
             <span class="staged-badge">Unsaved changes</span>
