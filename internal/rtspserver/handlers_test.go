@@ -458,18 +458,22 @@ func TestSessionSurvivesListenerPanic(t *testing.T) {
 				srv.serveConn(t.Context(), server)
 				close(done)
 			}()
-			t.Cleanup(func() { _ = peer.Close() })
+			disconnect := func() {
+				t.Helper()
+				_ = peer.Close()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("session did not finish after disconnect")
+				}
+			}
+			t.Cleanup(disconnect)
 
 			c := &client{conn: peer, tmp: make([]byte, 4096)}
 			setupAndPlay(t, c, "localhost")
 			pushOne(feed, 0)
 			c.nextRTP(t)
-			_ = peer.Close()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-				t.Fatal("session did not finish after disconnect")
-			}
+			disconnect()
 			if got := listener.connectCount(); got != 1 {
 				t.Errorf("connect calls = %d, want 1", got)
 			}
