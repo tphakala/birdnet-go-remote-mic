@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tphakala/birdnet-go-remote-mic/internal/atomicfile"
 )
 
 // flock locks belong to the open file description, so two TryAcquire calls in
@@ -461,5 +463,103 @@ func TestPublishAfterReleaseErrors(t *testing.T) {
 	}
 	if err := l.Publish(State{PID: 1}); err == nil {
 		t.Fatal("Publish on a released lock returned nil, want an error")
+	}
+}
+
+func TestFirstSaveThroughDanglingLink(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"relative", "absolute", "chain", "parent-after-link"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "data", "sub"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, "link.yaml")
+			target := filepath.Join(dir, "data", "real.yaml")
+			dest := "data/real.yaml"
+			switch name {
+			case "absolute":
+				dest = target
+			case "chain":
+				if err := os.Symlink("real.yaml", filepath.Join(dir, "data", "next.yaml")); err != nil {
+					t.Fatal(err)
+				}
+				dest = "data/next.yaml"
+			case "parent-after-link":
+				if err := os.Symlink("data/sub", filepath.Join(dir, "alias")); err != nil {
+					t.Fatal(err)
+				}
+				dest = "alias/../real.yaml"
+			}
+			if err := os.Symlink(dest, link); err != nil {
+				t.Fatal(err)
+			}
+			before := PathFor(link)
+			if want := PathFor(target); before != want {
+				t.Errorf("before save: lock = %q, want %q", before, want)
+			}
+			held, err := TryAcquire(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = held.Release() }()
+			if err := atomicfile.Write(link, []byte("first"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.Readlink(link); err != nil || got != dest {
+				t.Errorf("link = %q, %v, want %q", got, err, dest)
+			}
+			if got, err := os.ReadFile(target); err != nil || string(got) != "first" {
+				t.Errorf("target = %q, %v, want first", got, err)
+			}
+			if after := PathFor(link); after != before {
+				t.Errorf("lock changed from %q to %q", before, after)
+			}
+			if other, err := TryAcquire(PathFor(link)); !errors.Is(err, ErrHeld) {
+				_ = other.Release()
+				t.Errorf("second acquisition = %v, want ErrHeld", err)
+			}
+		})
+	}
+}
+
+func TestPathForMissingTargetDirectory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link.yaml")
+	if err := os.Symlink("missing/real.yaml", link); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := PathFor(link), PathFor(filepath.Join(dir, "missing", "real.yaml")); got != want {
+		t.Errorf("lock = %q, want %q", got, want)
+	}
+}
+
+func TestPathForInaccessibleTarget(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	private := filepath.Join(dir, "private")
+	if err := os.Mkdir(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.yaml")
+	if err := os.Symlink("private/real.yaml", link); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(private, "real.yaml")
+	want := PathFor(target)
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(private, 0o700) }()
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrPermission) {
+		t.Skipf("cannot reproduce permission denial: %v", err)
+	}
+	if got := PathFor(link); got != want {
+		t.Errorf("lock = %q, want %q", got, want)
+	}
+	if err := atomicfile.Write(link, []byte("first"), 0o600); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("write = %v, want permission denied", err)
 	}
 }

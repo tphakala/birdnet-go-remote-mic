@@ -20,14 +20,60 @@ import (
 // If path is a symlink, its target is rewritten rather than replaced with a
 // regular file, so an operator's symlinked config or certificate path survives.
 func Write(path string, data []byte, perm os.FileMode) error {
-	// Resolve a symlinked path so the rename updates the real file instead of
-	// clobbering the link. A missing or plain path resolves to itself; on any
-	// resolve error, fall back to the path as given.
-	target := path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		target = resolved
+	target, err := ResolvePath(path)
+	if err != nil {
+		return err
 	}
 	return write(target, data, perm, true)
+}
+
+// ResolvePath returns the path Write will update. Only the final file may
+// be missing. For a missing or inaccessible parent, also return the best
+// available target path so the lock stays with the target.
+func ResolvePath(path string) (string, error) {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved, nil
+	}
+
+	// Both a dangling link and its missing target report ENOENT. Lstat
+	// distinguishes them. Bound the walk in case the links change under us.
+	const maxLinks = 40
+	for hops := 0; ; hops++ {
+		dir, base := filepath.Split(path)
+		info, err := os.Lstat(path)
+		if err != nil && base != "" {
+			if dir != "" {
+				parent, perr := filepath.EvalSymlinks(dir)
+				if perr != nil {
+					return path, perr
+				}
+				path = filepath.Join(parent, base)
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
+			return path, err
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return filepath.EvalSymlinks(path)
+		}
+		if hops >= maxLinks {
+			return "", &os.PathError{Op: "resolve", Path: path, Err: syscall.ELOOP}
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		path = target
+		if !filepath.IsAbs(target) {
+			// Split retains the separator. Join would collapse a symlink
+			// followed by ".." before the filesystem can resolve it.
+			path = dir + target
+		}
+	}
 }
 
 // Replace is Write for a path whose existing entry must not be trusted: it

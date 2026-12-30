@@ -1,6 +1,7 @@
 package atomicfile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,5 +94,42 @@ func TestReplaceDoesNotFollowSymlink(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != "new" {
 		t.Errorf("content = %q, want new", b)
+	}
+}
+
+func TestWriteLeavesUnresolvableLinkIntact(t *testing.T) {
+	t.Parallel()
+	for _, dest := range []string{"missing/file", "loop", "missing/"} {
+		t.Run(dest, func(t *testing.T) {
+			t.Parallel()
+			link := filepath.Join(t.TempDir(), "loop")
+			if err := os.Symlink(dest, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := Write(link, []byte("first"), 0o600); err == nil {
+				t.Error("write succeeded with an unresolvable target")
+			}
+			if got, err := os.Readlink(link); err != nil || got != dest {
+				t.Errorf("link = %q, %v, want %q", got, err, dest)
+			}
+		})
+	}
+}
+
+func TestReplaceDanglingLink(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Replace(link, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(link); err != nil || string(got) != "new" {
+		t.Errorf("replacement = %q, %v, want new", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("target stat = %v, want absent", err)
 	}
 }

@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/tphakala/birdnet-go-remote-mic/internal/atomicfile"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/auth"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/config"
 	"github.com/tphakala/birdnet-go-remote-mic/internal/runlock"
@@ -548,8 +549,8 @@ func absPath(cfgPath string) string {
 // directory. The appliance runs as that owner: a command run as another account
 // (typically root via sudo) would create a lock file, or rewrite the config,
 // that the appliance's own account then cannot open. It runs before any lock
-// file is created or touched. A path that cannot be examined is left to the
-// command itself to report.
+// file is created or touched. Leave a missing parent directory to the
+// command. For example, token clear succeeds when there is nothing to clear.
 //
 // A parent directory that is sticky or world-writable (such as /tmp) is shared
 // between accounts, so its owner is no proxy for the appliance account and the
@@ -565,6 +566,18 @@ func checkOwner(cfgPath, command string, args []string) error {
 	what := absPath(cfgPath)
 	fi, err := os.Stat(cfgPath)
 	if errors.Is(err, os.ErrNotExist) {
+		// A dangling link stays in place. Check the directory receiving
+		// the first save, even if the link itself is in a shared directory.
+		target, resolveErr := atomicfile.ResolvePath(what)
+		// Only defer a missing parent when the lock also has a target.
+		// A link to "missing/" would leave locks beside the link itself.
+		if target != "" && errors.Is(resolveErr, os.ErrNotExist) {
+			return nil
+		}
+		if resolveErr != nil {
+			return withPermHint(resolveErr)
+		}
+		what = target
 		// filepath.Split, not Dir: Dir cleans ".." lexically, which after a
 		// symlink names a different directory than the one the file lands in.
 		dir, base := filepath.Split(what)
@@ -584,13 +597,16 @@ func checkOwner(cfgPath, command string, args []string) error {
 			dir = resolved
 		}
 		fi, err = os.Stat(dir) // follows symlinks, so this is the resolved directory
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		if err == nil && (fi.Mode()&os.ModeSticky != 0 || fi.Mode().Perm()&0o002 != 0) {
 			return nil
 		}
 		what = "the directory " + dir + " (where " + base + " will be created)"
 	}
 	if err != nil {
-		return nil //nolint:nilerr // the command's own open reports the error, with a permission hint
+		return withPermHint(err)
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {

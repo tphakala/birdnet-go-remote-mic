@@ -442,6 +442,18 @@ func TestTokenClearPromptsWithoutHoldingLock(t *testing.T) {
 	}
 }
 
+func TestTokenClearMissingParent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "config.yaml")
+	stubStdin(t, "", false)
+	code, _, errOut := runCLI("token", "clear", flagConfig, path)
+	if code != 0 || !strings.Contains(errOut, "already open") {
+		t.Fatalf("exit %d stderr %q, want success noting it is already open", code, errOut)
+	}
+	if err := checkOwner(path, "serve", nil); err != nil {
+		t.Fatalf("manual serve owner check: %v", err)
+	}
+}
+
 func TestTokenClearAlreadyOpenSucceeds(t *testing.T) {
 	path := tempConfig(t)
 	seedConfigWithToken(t, path, "")
@@ -953,6 +965,74 @@ func TestTokenWriteMissingConfigChecksDirOwner(t *testing.T) {
 	}
 	if got := loadToken(t, path); got == "" || got != strings.TrimSpace(stdout) {
 		t.Fatalf("saved token %q, printed %q, want the printed token saved", got, stdout)
+	}
+}
+
+// A dangling config link can point out of a shared directory into a private
+// one, or the other way around. Only the directory receiving the file counts.
+func TestCheckOwnerDanglingConfigLink(t *testing.T) {
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(top, "private")
+	shared := filepath.Join(top, "shared")
+	for _, dir := range []string{private, shared} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(shared, os.ModeSticky|0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubEUID(t, os.Geteuid()+1)
+	link := filepath.Join(shared, "link.yaml")
+	if err := os.Symlink("../private/config.yaml", link); err != nil {
+		t.Fatal(err)
+	}
+	want := "the directory " + private + " (where config.yaml will be created)"
+	if err := checkOwner(link, "token generate", nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("owner check = %v, want refusal naming %q", err, want)
+	}
+
+	reverse := filepath.Join(private, "link.yaml")
+	if err := os.Symlink("../shared/config.yaml", reverse); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkOwner(reverse, "token generate", nil); err != nil {
+		t.Fatalf("shared destination should be exempt: %v", err)
+	}
+}
+
+// A bad link must fail before a token command leaves a lock beside the link.
+// Such a lock could outlive the link repair and belong to another account.
+func TestInvalidConfigLinkLeavesNoLocks(t *testing.T) {
+	for _, target := range []string{"loop.yaml", "file/child/", "missing/"} {
+		t.Run(target, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "loop.yaml")
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, _ := runCLI("token", "generate", flagConfig, path); code != 1 {
+				t.Fatalf("token generate exit %d, want 1", code)
+			}
+			assertNoLockFiles(t, path)
+		})
+	}
+}
+
+func TestCheckOwnerMissingTargetDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "link.yaml")
+	if err := os.Symlink("missing/config.yaml", path); err != nil {
+		t.Fatal(err)
+	}
+	stubEUID(t, os.Geteuid()+1)
+	if err := checkOwner(path, "token generate", nil); err != nil {
+		t.Fatalf("no owner to check for a missing directory: %v", err)
 	}
 }
 
