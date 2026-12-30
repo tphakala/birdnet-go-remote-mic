@@ -367,13 +367,8 @@ func (cs *connSession) respondPlay(req *rtsp.Request) {
 	// Start streaming only after the PLAY response is on the wire, so the
 	// client sees RTP-Info's starting seq/rtptime before the first packet.
 	if startWriter {
-		// notifyConnected before setting cs.writing: it calls out to an external
-		// listener, and cs.writing is what gates serveConn's teardown join on
-		// <-cs.writerDone. If the listener panicked with cs.writing already true and
-		// no writer goroutine started, that channel would never close and the cleanup
-		// would block forever, leaking the socket. Setting cs.writing only
-		// immediately before the goroutine launch keeps it an accurate "a writer is
-		// running" flag.
+		// Keep cs.writing next to the launch: cleanup waits for writerDone
+		// whenever it is true.
 		cs.notifyConnected()
 		cs.writing = true
 		go cs.runWriter(cs.sub)
@@ -384,7 +379,9 @@ func (cs *connSession) respondPlay(req *rtsp.Request) {
 // any. Called on the read goroutine at the first PLAY, once cs.track is bound.
 func (cs *connSession) notifyConnected() {
 	if l := cs.srv.cfg.Listener; l != nil {
-		l.ClientConnected(cs.track.Path, cs.conn.RemoteAddr().String())
+		path, remote := cs.track.Path, cs.conn.RemoteAddr().String()
+		defer recoverListenerPanic("reporting a client connect")
+		l.ClientConnected(path, remote)
 	}
 }
 
@@ -393,7 +390,9 @@ func (cs *connSession) notifyConnected() {
 // cleanup.
 func (cs *connSession) notifyDisconnected(reason DisconnectReason) {
 	if l := cs.srv.cfg.Listener; l != nil {
-		l.ClientDisconnected(cs.track.Path, cs.conn.RemoteAddr().String(), reason)
+		path, remote := cs.track.Path, cs.conn.RemoteAddr().String()
+		defer recoverListenerPanic("reporting a client disconnect")
+		l.ClientDisconnected(path, remote, reason)
 	}
 }
 

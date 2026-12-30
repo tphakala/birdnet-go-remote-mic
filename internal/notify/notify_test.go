@@ -38,6 +38,39 @@ func TestCenterAssignsMonotonicGaplessIDs(t *testing.T) {
 	}
 }
 
+func TestPublishUnlocksAfterClockPanic(t *testing.T) {
+	fail := false
+	c := NewCenter(WithClock(func() time.Time {
+		if fail {
+			panic("clock failed")
+		}
+		return time.Unix(1_700_000_000, 0)
+	}))
+
+	// The RTSP caller recovers a listener panic and keeps serving clients.
+	fail = true
+	func() {
+		defer func() {
+			if got := recover(); got != "clock failed" {
+				t.Fatalf("panic = %v, want clock failed", got)
+			}
+		}()
+		c.Publish(Notification{Category: CategorySystem, Kind: KindEvent, Title: "interrupted publish"})
+	}()
+
+	// Fail immediately instead of blocking the next Publish on a leaked lock.
+	if !c.mu.TryLock() {
+		t.Fatal("Publish left the notification center locked")
+	}
+	c.mu.Unlock()
+	fail = false
+	c.Publish(Notification{Category: CategorySystem, Kind: KindEvent, Title: "second"})
+	got := c.Snapshot().Notifications
+	if len(got) != 1 || got[0].ID != 1 || got[0].Title != "second" {
+		t.Fatalf("notifications after recovery = %+v, want only the second event with ID 1", got)
+	}
+}
+
 func TestPublishStampsBootIDAndTime(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	c := NewCenter(WithClock(fixedClock(now)))
