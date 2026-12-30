@@ -274,10 +274,10 @@ func (c *Center) uptimeMs(now time.Time) int64 {
 // blocking. The caller holds c.mu and reads the stamped fields back through n
 // for the active-map bookkeeping the condition methods do.
 func (c *Center) publishLocked(n *Notification) {
+	now := c.clock()
 	c.nextID++
 	n.ID = c.nextID
 	n.BootID = c.bootID
-	now := c.clock()
 	n.Time = now
 	n.UptimeMs = c.uptimeMs(now)
 	c.ring.push(n)
@@ -304,8 +304,8 @@ func (c *Center) Publish(n Notification) {
 		return
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.publishLocked(&n)
-	c.mu.Unlock()
 }
 
 // Onset records the start of a condition keyed by n.Key. It is idempotent: a

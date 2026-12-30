@@ -209,12 +209,16 @@ func (s *Server) acceptFailed(err error) {
 	if s.cfg.Listener == nil {
 		return
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("rtsp: reporting a failed accept panicked: %v", r)
-		}
-	}()
+	defer recoverListenerPanic("reporting a failed accept")
 	s.cfg.Listener.AcceptFailed(err)
+}
+
+// Defer this around each listener call. Recovering at the goroutine boundary
+// would still end the accept loop or cut short a playing session.
+func recoverListenerPanic(action string) {
+	if r := recover(); r != nil {
+		log.Printf("rtsp: %s panicked: %v", action, r)
+	}
 }
 
 // transientAcceptError reports whether Accept failed because the process or the

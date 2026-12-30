@@ -417,6 +417,76 @@ func setupAndPlay(t *testing.T, c *client, addr string) rtsp.Header {
 	return sess
 }
 
+// A broken listener must neither prevent the media writer from starting nor
+// take down the server when the session ends.
+type failingClientListener struct {
+	recordingListener
+	onConnect bool
+}
+
+func (l *failingClientListener) ClientConnected(path, remote string) {
+	l.recordingListener.ClientConnected(path, remote)
+	if l.onConnect {
+		panic("connect callback")
+	}
+}
+
+func (l *failingClientListener) ClientDisconnected(path, remote string, reason DisconnectReason) {
+	l.recordingListener.ClientDisconnected(path, remote, reason)
+	if !l.onConnect {
+		panic("disconnect callback")
+	}
+}
+
+func TestSessionSurvivesListenerPanic(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		onConnect bool
+	}{
+		{"connect", true},
+		{"disconnect", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := &failingClientListener{onConnect: tc.onConnect}
+			track, feed := feedTrack()
+			srv := New(Config{Listener: listener, SRInterval: time.Hour}, track)
+			server, peer := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				srv.serveConn(t.Context(), server)
+				close(done)
+			}()
+			disconnect := func() {
+				t.Helper()
+				_ = peer.Close()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("session did not finish after disconnect")
+				}
+			}
+			t.Cleanup(disconnect)
+
+			c := &client{conn: peer, tmp: make([]byte, 4096)}
+			setupAndPlay(t, c, "localhost")
+			pushOne(feed, 0)
+			c.nextRTP(t)
+			disconnect()
+			if got := listener.connectCount(); got != 1 {
+				t.Errorf("connect calls = %d, want 1", got)
+			}
+			if got := listener.disconnects(); len(got) != 1 || got[0].reason != DisconnectReadError {
+				t.Errorf("disconnects = %+v, want one read error", got)
+			}
+			if got := feed.Clients(); got != 0 {
+				t.Errorf("subscribers after disconnect = %d, want 0", got)
+			}
+		})
+	}
+}
+
 func TestListenerConnectThenTeardown(t *testing.T) {
 	rec := &recordingListener{}
 	addr, _ := startServer(t, Config{Timeout: 60 * time.Second, SRInterval: time.Hour, Listener: rec}, defaultTrack())
