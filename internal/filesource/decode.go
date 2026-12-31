@@ -3,7 +3,6 @@ package filesource
 import (
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -47,7 +46,12 @@ func supported(name string) bool {
 // open points the decoder for name's format at f, parses its header and
 // returns it with the stream's rate and channel count. The decoder yields
 // S16LE interleaved frames.
-func (d *decoders) open(name string, f *os.File) (r io.Reader, rate, channels int, err error) {
+func (d *decoders) open(name string, f io.Reader) (r io.Reader, rate, channels int, err error) {
+	defer func() {
+		if recover() != nil {
+			err = d.afterPanic()
+		}
+	}()
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".flac":
 		if d.flac == nil {
@@ -88,4 +92,23 @@ func (d *decoders) open(name string, f *os.File) (r io.Reader, rate, channels in
 	default:
 		return nil, 0, 0, errUnsupportedFormat
 	}
+}
+
+// read guards both the priming read and subsequent reads. A panic leaves n
+// at zero so the next file overwrites any samples the decoder started writing.
+func (d *decoders) read(r io.Reader, buf []byte) (n int, err error) {
+	defer func() {
+		if recover() != nil {
+			err = d.afterPanic()
+		}
+	}()
+	return r.Read(buf)
+}
+
+// A decoder that panicked during setup or playback may be unsafe to reset.
+// Drop the cache and keep the panic value, which may contain a path, out of
+// both the log and the local skip report.
+func (d *decoders) afterPanic() error {
+	*d = decoders{}
+	return errors.New("decoder panicked")
 }

@@ -226,7 +226,7 @@ func (s *Source) Read() (audio.Period, error) {
 			}
 			continue
 		}
-		m, err := s.cur.Read(s.buf[n:])
+		m, err := s.dec.read(s.cur, s.buf[n:])
 		n += m
 		if m > 0 {
 			s.passAudio, s.fileAudio = true, true
@@ -354,10 +354,6 @@ func (s *Source) tryNext() (sk Skip, skipped bool, err error) {
 // geometry from the file and keeps its first read as the start of the first
 // period.
 func (s *Source) tryOpen() (Skip, bool, error) {
-	skip := func(c SkipClass, reason string) (Skip, bool, error) {
-		s.dropFile()
-		return Skip{Name: s.name, Reason: reason, Class: c}, false, nil
-	}
 	// An entry can be a FIFO swapped in at any time, so open without blocking
 	// and check the descriptor itself: a path check before the open would
 	// leave a window for the swap.
@@ -387,7 +383,16 @@ func (s *Source) tryOpen() (Skip, bool, error) {
 	}
 	s.file = f
 	s.mu.Unlock()
+	return s.tryDecode(f)
+}
 
+// tryDecode checks the header and, until the first file qualifies, primes
+// the source. The caller has already registered the file for Close.
+func (s *Source) tryDecode(f io.Reader) (Skip, bool, error) {
+	skip := func(c SkipClass, reason string) (Skip, bool, error) {
+		s.dropFile()
+		return Skip{Name: s.name, Reason: reason, Class: c}, false, nil
+	}
 	r, rate, channels, err := s.dec.open(s.name, f)
 	if s.closed() {
 		s.closeFile()
@@ -412,7 +417,7 @@ func (s *Source) tryOpen() (Skip, bool, error) {
 
 	// First file: it must produce audio before it fixes the geometry.
 	buf := make([]byte, s.periodFrames*channels*2)
-	m, err := r.Read(buf)
+	m, err := s.dec.read(r, buf)
 	if s.closed() {
 		s.dropFile()
 		return Skip{}, false, ErrClosed
