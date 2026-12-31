@@ -96,9 +96,8 @@ func (f *fileOpens) open(ctx context.Context, cfg filesource.Config) (audio.Sour
 	}
 }
 
-// recovered calls fn and turns a panic into an error, so a decoder that
-// panics on a malformed file fails its device, which is retried, and not the
-// process.
+// filesource handles decoder panics per file. Keep a final guard around
+// the source so any other panic fails only its device, which is retried.
 func recovered[T any](fn func() (T, error)) (v T, err error) {
 	defer func() {
 		if r := recover(); r != nil {

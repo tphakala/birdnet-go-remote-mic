@@ -357,8 +357,11 @@ microphone after a reboot or a replug. Copy the id from `remote-mic devices list
 
 A file source must match the device `rate` (Opus files are 48 kHz). Its channel
 count comes from the first playable file; files that do not match, or have no
-audio, are skipped and logged once. A missing path or a pass with no playable
-file shows the device as down, and it retries on its own. So does an open that
+audio, are skipped and logged once. If a decoder panics, playback skips
+the rest of that file and continues with the next one.
+
+A missing path or a pass with no playable file marks the device down. It
+retries automatically. The same applies when an attempt to open a file
 gets no answer from the filesystem within 5 s (a hung network mount); each such
 open holds up the other devices for at most those 5 s, and stopping a device
 whose mount hangs holds them up for at most 1 s. Under the installed
