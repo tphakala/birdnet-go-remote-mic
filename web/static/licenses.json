@@ -60,7 +60,7 @@
     },
     {
       "name": "github.com/oapi-codegen/runtime",
-      "version": "v1.10.0",
+      "version": "v1.11.0",
       "license": "Apache-2.0",
       "files": [
         {
